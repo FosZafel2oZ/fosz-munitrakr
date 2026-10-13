@@ -618,6 +618,49 @@
     };
   }
 
+  /* groupByDay(list): groups a record list by its exact `date` string, as
+     [{ date, items }] — groups in first-seen order, items in input order
+     (so a newest-first list stays newest-first). A non-array gives [];
+     an item that is null or whose `date` is not a string is skipped. Pure:
+     the input list is not changed.
+  */
+  function groupByDay(list) {
+    if (!Array.isArray(list)) return [];
+    const groups = [];
+    const byDate = new Map();
+    list.forEach((item) => {
+      if (!item || typeof item.date !== "string") return;
+      let g = byDate.get(item.date);
+      if (!g) {
+        g = { date: item.date, items: [] };
+        byDate.set(item.date, g);
+        groups.push(g);
+      }
+      g.items.push(item);
+    });
+    return groups;
+  }
+
+  /* dayLabelPrefix(date, today): the friendly prefix for a day heading —
+     "Today" when `date` is `today`, "Yesterday" when it is the day before
+     `today`, else "". Both are YYYY-MM-DD strings; anything else (non-string
+     or malformed) gives "". The day before is worked out in UTC so month,
+     year and leap-day boundaries come out right.
+  */
+  function dayLabelPrefix(date, today) {
+    const ISO = /^\d{4}-\d{2}-\d{2}$/;
+    if (typeof date !== "string" || typeof today !== "string") return "";
+    if (!ISO.test(date) || !ISO.test(today)) return "";
+    if (date === today) return "Today";
+    const y = Number(today.slice(0, 4));
+    const m = Number(today.slice(5, 7));
+    const d = Number(today.slice(8, 10));
+    const prev = new Date(Date.UTC(y, m - 1, d) - 86400000);
+    const pad = (n, w) => String(n).padStart(w, "0");
+    const yesterday = pad(prev.getUTCFullYear(), 4) + "-" + pad(prev.getUTCMonth() + 1, 2) + "-" + pad(prev.getUTCDate(), 2);
+    return date === yesterday ? "Yesterday" : "";
+  }
+
   /* ---------- Category editor helpers ----------
      iconsInUse(cats): the distinct icon ids used by one type's categories
      ([{ icon, subs: [{ icon? }] }]) and by their sub-categories that have an
@@ -901,5 +944,6 @@
     recFilterKey, recFilterRows, recFilterToggle, recFilterMatch,
     iconsInUse, categoryDraftError, COLOR_PRESETS,
     normalizeCardAccent, cardAccentParts,
+    groupByDay, dayLabelPrefix,
   };
 });

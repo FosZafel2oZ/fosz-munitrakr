@@ -2366,3 +2366,76 @@ test("cardAccentParts: every value is a real boolean", () => {
     })
   );
 });
+
+/* groupByDay / dayLabelPrefix */
+test("groupByDay: groups by date in first-seen order, items in input order", () => {
+  const list = [
+    { id: 1, date: "2026-10-13" },
+    { id: 2, date: "2026-10-12" },
+    { id: 3, date: "2026-10-13" },
+    { id: 4, date: "2026-10-11" },
+    { id: 5, date: "2026-10-12" },
+  ];
+  const groups = H.groupByDay(list);
+  assert.deepEqual(groups.map((g) => g.date), ["2026-10-13", "2026-10-12", "2026-10-11"]);
+  assert.deepEqual(groups.map((g) => g.items.map((i) => i.id)), [[1, 3], [2, 5], [4]]);
+  assert.equal(groups[0].items[0], list[0]);
+});
+
+test("groupByDay: skips null items and items whose date is not a string; does not mutate", () => {
+  const good = { id: 1, date: "2026-10-13" };
+  const list = [null, good, { id: 2 }, { id: 3, date: 20261013 }, undefined, { id: 4, date: null }];
+  const copy = list.slice();
+  assert.deepEqual(H.groupByDay(list), [{ date: "2026-10-13", items: [good] }]);
+  assert.deepEqual(list, copy);
+  assert.equal(list.length, 6);
+});
+
+test("groupByDay: a non-array (or empty array) gives []", () => {
+  assert.deepEqual(H.groupByDay(undefined), []);
+  assert.deepEqual(H.groupByDay(null), []);
+  assert.deepEqual(H.groupByDay("2026-10-13"), []);
+  assert.deepEqual(H.groupByDay({ length: 1, 0: { date: "2026-10-13" } }), []);
+  assert.deepEqual(H.groupByDay([]), []);
+});
+
+test("dayLabelPrefix: Today when the date is today", () => {
+  assert.equal(H.dayLabelPrefix("2026-10-13", "2026-10-13"), "Today");
+});
+
+test("dayLabelPrefix: Yesterday when the date is the day before today", () => {
+  assert.equal(H.dayLabelPrefix("2026-10-12", "2026-10-13"), "Yesterday");
+});
+
+test("dayLabelPrefix: any other day (past or future) is blank", () => {
+  assert.equal(H.dayLabelPrefix("2026-10-11", "2026-10-13"), "");
+  assert.equal(H.dayLabelPrefix("2026-10-14", "2026-10-13"), "");
+  assert.equal(H.dayLabelPrefix("2025-10-12", "2026-10-13"), "");
+});
+
+test("dayLabelPrefix: yesterday crosses a month boundary", () => {
+  assert.equal(H.dayLabelPrefix("2026-02-28", "2026-03-01"), "Yesterday");
+  assert.equal(H.dayLabelPrefix("2026-02-29", "2026-03-01"), "");
+});
+
+test("dayLabelPrefix: yesterday of 1 March in a leap year is 29 February", () => {
+  assert.equal(H.dayLabelPrefix("2024-02-29", "2024-03-01"), "Yesterday");
+  assert.equal(H.dayLabelPrefix("2024-02-28", "2024-03-01"), "");
+});
+
+test("dayLabelPrefix: yesterday crosses a year boundary", () => {
+  assert.equal(H.dayLabelPrefix("2025-12-31", "2026-01-01"), "Yesterday");
+  assert.equal(H.dayLabelPrefix("2026-12-31", "2026-01-01"), "");
+});
+
+test("dayLabelPrefix: malformed or non-string inputs give blank", () => {
+  assert.equal(H.dayLabelPrefix("2026-10-13", "13/10/2026"), "");
+  assert.equal(H.dayLabelPrefix("2026-10-13", "2026-1-13"), "");
+  assert.equal(H.dayLabelPrefix("2026-10-13", ""), "");
+  assert.equal(H.dayLabelPrefix("2026-10-13", undefined), "");
+  assert.equal(H.dayLabelPrefix("2026-10-13", 20261013), "");
+  assert.equal(H.dayLabelPrefix("13/10/2026", "2026-10-13"), "");
+  assert.equal(H.dayLabelPrefix(undefined, "2026-10-13"), "");
+  assert.equal(H.dayLabelPrefix(null, null), "");
+  assert.equal(H.dayLabelPrefix("2026-10-13T00:00", "2026-10-13"), "");
+});
