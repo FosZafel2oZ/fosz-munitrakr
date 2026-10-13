@@ -526,6 +526,17 @@ button.sum-c:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .rec-orig{color:var(--muted);font-size:11px;margin-top:3px;font-weight:600}
 .rec-orig.warn{color:var(--out);max-width:92px;margin-left:auto} /* "not counted · not in USD" on 2 lines */
 .rec-date{color:var(--muted);font-size:11px;margin-top:6px}
+/* Day groups (Records list + dashboard Recent): a date label that pins under
+   the fixed top bar (--topbar-h, set by app.js; fallback = its 16 + 12px
+   padding + 44px icon) and one card holding the day's .rec rows. */
+.rec-day-lbl{position:sticky;top:var(--topbar-h,calc(72px + var(--safe-t)));z-index:5;
+  font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.4px;
+  text-transform:uppercase;padding:6px 6px 8px;background:var(--bg)}
+.rec-day-card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.rec-day-card .rec{background:none;border:0;border-radius:0;box-shadow:none;padding:12px 16px}
+.rec-day-card .rec:active{background:var(--card-2)}
+.rec-day-card .rec + .rec{border-top:1px solid rgba(255,255,255,.06)}
+.rec-rule{margin-top:6px} /* the ↻ badge under the amount (no date line in a day card) */
 
 /* Card accent — Settings → Theme "Main category colour on records"
    (settings.cardAccent; Off adds none of these classes). --acc-m = the main
@@ -781,6 +792,7 @@ body.modal-open{overflow:hidden}
 .records-list.select-mode .rec{align-items:center}
 .rec-check{width:20px;height:20px;accent-color:var(--accent);flex-shrink:0;margin-top:2px}
 .rec.selected,.dbt-history-row.selected{border-color:var(--accent);background:var(--card-2)}
+.rec-day-card .rec.selected{background:var(--accent-soft);box-shadow:none} /* a row: tint only */
 
 /* ---------- SETTINGS ---------- */
 #view-settings .records-head h2{font-size:22px;letter-spacing:-.4px}
@@ -1036,6 +1048,7 @@ body.theme-aero .summary-card,
 body.theme-aero .chart-card,
 body.theme-aero .total-card,
 body.theme-aero .rec,
+body.theme-aero .rec-day-card,
 body.theme-aero .settings-block,
 body.theme-aero .modal,
 body.theme-aero .range-dock,
@@ -1061,6 +1074,7 @@ body.theme-aero .summary-card,
 body.theme-aero .chart-card,
 body.theme-aero .total-card,
 body.theme-aero .rec,
+body.theme-aero .rec-day-card,
 body.theme-aero .settings-block,
 body.theme-aero .modal{
   position:relative;
@@ -1070,6 +1084,7 @@ body.theme-aero .summary-card::before,
 body.theme-aero .chart-card::before,
 body.theme-aero .total-card::before,
 body.theme-aero .rec::before,
+body.theme-aero .rec-day-card::before,
 body.theme-aero .settings-block::before,
 body.theme-aero .modal::before{
   content:"";position:absolute;left:0;right:0;top:0;height:48%;
@@ -1081,6 +1096,7 @@ body.theme-aero .summary-card > *,
 body.theme-aero .chart-card > *,
 body.theme-aero .total-card > *,
 body.theme-aero .rec > *,
+body.theme-aero .rec-day-card > *,
 body.theme-aero .settings-block > *,
 body.theme-aero .modal > *{ position:relative; z-index:1; }
 
@@ -1091,8 +1107,10 @@ body.theme-aero .summary-card,
 body.theme-aero .chart-card,
 body.theme-aero .total-card,
 body.theme-aero .rec,
+body.theme-aero .rec-day-card,
 body.theme-aero .settings-block{border-radius:22px}
-body.theme-aero .rec{box-shadow:0 8px 22px rgba(28,86,140,.13),
+body.theme-aero .rec,
+body.theme-aero .rec-day-card{box-shadow:0 8px 22px rgba(28,86,140,.13),
   inset 0 1px 0 rgba(255,255,255,.95)}
 body.theme-aero .rec.selected,
 body.theme-aero .dbt-history-row.selected,
@@ -1101,6 +1119,18 @@ body.theme-aero .summary-card.active{
   box-shadow:0 0 0 2px var(--accent) inset,
              0 14px 32px var(--accent-glow),
              inset 0 1px 0 rgba(255,255,255,1)}
+/* Day card: the card has the glass surface and gloss, its rows don't */
+body.theme-aero .rec-day-card .rec{background:none;-webkit-backdrop-filter:none;
+  backdrop-filter:none;border:0;border-radius:0;box-shadow:none}
+body.theme-aero .rec-day-card .rec::before{content:none}
+body.theme-aero .rec-day-card .rec + .rec{border-top:1px solid rgba(28,86,140,.14)}
+body.theme-aero .rec-day-card .rec.selected{background:var(--accent-soft);box-shadow:none}
+/* the label frosted like the top bar — a solid strip would band on the gradient */
+body.theme-aero .rec-day-lbl{
+  background:linear-gradient(180deg,rgba(255,255,255,.85),rgba(255,255,255,.7));
+  -webkit-backdrop-filter:blur(18px) saturate(1.7);
+  backdrop-filter:blur(18px) saturate(1.7);
+  border-radius:0 0 12px 12px}
 
 /* ── Diagonal light sweep on the active summary card ───────────── */
 body.theme-aero .summary-card.active::after{
@@ -1331,6 +1361,7 @@ body.theme-yoimiya .summary-card,
 body.theme-yoimiya .chart-card,
 body.theme-yoimiya .total-card,
 body.theme-yoimiya .rec,
+body.theme-yoimiya .rec-day-card,
 body.theme-yoimiya .settings-block,
 body.theme-yoimiya .modal,
 body.theme-yoimiya .picker-btn,
@@ -1349,6 +1380,16 @@ body.theme-yoimiya .dbt-history-row.selected{
   border-color:var(--accent);
   box-shadow:0 0 0 2px var(--accent) inset,
              0 12px 26px var(--accent-glow)}
+/* Day card: the card has the glass surface, its rows don't */
+body.theme-yoimiya .rec-day-card .rec{background:none;-webkit-backdrop-filter:none;
+  backdrop-filter:none;border:0;border-radius:0;box-shadow:none}
+body.theme-yoimiya .rec-day-card .rec + .rec{border-top:1px solid rgba(255,150,80,.16)}
+body.theme-yoimiya .rec-day-card .rec.selected{background:var(--accent-soft);box-shadow:none}
+body.theme-yoimiya .rec-day-lbl{
+  background:linear-gradient(180deg,rgba(48,28,54,.9),rgba(38,22,46,.85));
+  -webkit-backdrop-filter:blur(13px) saturate(1.5);
+  backdrop-filter:blur(13px) saturate(1.5);
+  border-radius:0 0 12px 12px}
 
 /* fiery glossy buttons */
 body.theme-yoimiya .btn-primary,

@@ -1550,7 +1550,11 @@ function decorateRecCard(el, r) {
   el.style.setProperty("--acc-m", catColor(r.type, r.category));
 }
 
-function recordCardHTML(r) {
+// opts.grouped (a row inside a day card): no date line — the day label carries
+// the date — and the ↻ badge goes under the amount instead. Not grouped: v98's
+// card exactly (date + inline ↻).
+function recordCardHTML(r, opts) {
+  opts = opts || {};
   const sign = r.type === "investment" ? "+" : "-";
   const cls = r.type === "investment" ? "amt-in" : "amt-out";
   // A record with a sub-category shows the sub's icon on the sub's colour.
@@ -1579,6 +1583,9 @@ function recordCardHTML(r) {
   const subVar = acc.subTint
     ? ` style="--acc-s:${escapeHtml(subColor(r.type, r.category, r.subcategory))}"`
     : "";
+  const rule = r.ruleId
+    ? `<span class="rec-rule-badge" title="Generated from a recurring rule">↻</span>`
+    : "";
   return `
     <div class="rec-ico${icoCls}" style="background:${color}${icoVar}">
       ${iconSvg(icon, "rec-ico-svg")}${badge}
@@ -1595,12 +1602,42 @@ function recordCardHTML(r) {
     <div class="rec-right">
       <div class="rec-amt ${cls}">${sign}${amt.main}</div>
       ${amt.sub}
-      <div class="rec-date">${formatDate(r.date)}${
-        r.ruleId
-          ? ` <span class="rec-rule-badge" title="Generated from a recurring rule">↻</span>`
-          : ""
-      }</div>
+      ${
+        opts.grouped
+          ? (rule ? `<div class="rec-rule">${rule}</div>` : "")
+          : `<div class="rec-date">${formatDate(r.date)}${rule ? " " + rule : ""}</div>`
+      }
     </div>`;
+}
+
+// Day groups (Records list + dashboard Recent): one label + one card per
+// calendar day. An older cached finance-helpers.js lacks the helpers: the
+// lists then stay flat, one card per record with its date.
+function dayGroupHelpersOk() {
+  return typeof groupByDay === "function" && typeof dayLabelPrefix === "function";
+}
+function dayLabel(date) {
+  const long = new Date(date + "T00:00:00").toLocaleDateString(undefined, {
+    weekday: "short",
+  }) + " " + formatDate(date);
+  const prefix = dayLabelPrefix(date, todayStr());
+  return prefix ? prefix + " · " + long : long;
+}
+// buildRow(r) returns the row's .rec element, built as for the flat list.
+function appendDayGroups(wrap, list, buildRow) {
+  groupByDay(list).forEach((g) => {
+    const day = document.createElement("div");
+    day.className = "rec-day";
+    const lbl = document.createElement("div");
+    lbl.className = "rec-day-lbl";
+    lbl.textContent = dayLabel(g.date);
+    const card = document.createElement("div");
+    card.className = "rec-day-card";
+    g.items.forEach((r) => card.appendChild(buildRow(r)));
+    day.appendChild(lbl);
+    day.appendChild(card);
+    wrap.appendChild(day);
+  });
 }
 
 function bindRuleBadge(el, r) {
@@ -1744,15 +1781,18 @@ function renderDashboard(list) {
   const wrap = $("#dashRecordsList");
   $("#dashRecordsEmpty").classList.toggle("hidden", listFiltered.length > 0);
   wrap.innerHTML = "";
-  recent.forEach((r) => {
+  const grouped = dayGroupHelpersOk();
+  const buildRow = (r) => {
     const el = document.createElement("div");
     el.className = "rec";
     decorateRecCard(el, r);
-    el.innerHTML = recordCardHTML(r);
+    el.innerHTML = recordCardHTML(r, { grouped });
     el.addEventListener("click", () => openModal(r));
     bindRuleBadge(el, r);
-    wrap.appendChild(el);
-  });
+    return el;
+  };
+  if (grouped) appendDayGroups(wrap, recent, buildRow);
+  else recent.forEach((r) => wrap.appendChild(buildRow(r)));
 }
 
 let detachRAF = null;
@@ -1933,7 +1973,8 @@ function renderBulk(list) {
   const visibleIds = new Set(typed.map((r) => r.id));
   [...selected].forEach((id) => !visibleIds.has(id) && selected.delete(id));
 
-  typed.forEach((r) => {
+  const grouped = dayGroupHelpersOk();
+  const buildRow = (r) => {
     const el = document.createElement("div");
     el.className = "rec" + (multiSelect && selected.has(r.id) ? " selected" : "");
     decorateRecCard(el, r);
@@ -1948,7 +1989,7 @@ function renderBulk(list) {
     const inner = document.createElement("div");
     inner.style.cssText =
       "display:flex;gap:12px;flex:1;min-width:0;align-items:flex-start";
-    inner.innerHTML = recordCardHTML(r);
+    inner.innerHTML = recordCardHTML(r, { grouped });
     el.appendChild(inner);
     bindRuleBadge(inner, r);
     el.addEventListener("click", () => {
@@ -1963,8 +2004,10 @@ function renderBulk(list) {
         openModal(r);
       }
     });
-    wrap.appendChild(el);
-  });
+    return el;
+  };
+  if (grouped) appendDayGroups(wrap, typed, buildRow);
+  else typed.forEach((r) => wrap.appendChild(buildRow(r)));
   updateSelUI();
 }
 function updateSelUI() {
@@ -5309,9 +5352,23 @@ if (convertModalEl) convertModalEl.addEventListener("click", (e) => {
   if (e.target.id === "convertModal") closeConvertModal();
 });
 /* ---------------- Boot ---------------- */
+// --topbar-h = the fixed top bar's height, so the sticky day labels pin
+// flush under it (styles.css falls back to its 72px + safe-area estimate).
+function syncTopbarHeight() {
+  const bar = document.querySelector(".topbar");
+  if (!bar) return;
+  document.documentElement.style.setProperty(
+    "--topbar-h", bar.getBoundingClientRect().height + "px");
+}
 (async function boot() {
   loadStore();
   await enterApp();
+  syncTopbarHeight();
+  const bar = document.querySelector(".topbar");
+  // border-box: the safe-area padding (rotation) changes the height too
+  if (bar && typeof ResizeObserver === "function")
+    new ResizeObserver(syncTopbarHeight).observe(bar, { box: "border-box" });
+  else window.addEventListener("resize", syncTopbarHeight);
 })();
 
 /* Register service worker; auto-apply updates so new versions show up. */
