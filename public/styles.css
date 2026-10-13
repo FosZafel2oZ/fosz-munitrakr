@@ -1125,12 +1125,15 @@ body.theme-aero .rec-day-card .rec{background:none;-webkit-backdrop-filter:none;
 body.theme-aero .rec-day-card .rec::before{content:none}
 body.theme-aero .rec-day-card .rec + .rec{border-top:1px solid rgba(28,86,140,.14)}
 body.theme-aero .rec-day-card .rec.selected{background:var(--accent-soft);box-shadow:none}
-/* the label frosted like the top bar — a solid strip would band on the gradient */
+/* the label: bare text at rest, a frosted pill only while pinned (.pinned,
+   set by app.js). The box is the same in both states, so pinning moves nothing. */
 body.theme-aero .rec-day-lbl{
-  background:linear-gradient(180deg,rgba(255,255,255,.85),rgba(255,255,255,.7));
+  background:none;width:fit-content;max-width:100%;padding:4px 11px 5px;
+  border-radius:999px;margin:0 0 6px 2px;border:1px solid transparent}
+body.theme-aero .rec-day-lbl.pinned{
+  background:rgba(255,255,255,.78);
   -webkit-backdrop-filter:blur(18px) saturate(1.7);
-  backdrop-filter:blur(18px) saturate(1.7);
-  border-radius:0 0 12px 12px}
+  backdrop-filter:blur(18px) saturate(1.7)}
 
 /* ── Diagonal light sweep on the active summary card ───────────── */
 body.theme-aero .summary-card.active::after{
@@ -1385,11 +1388,14 @@ body.theme-yoimiya .rec-day-card .rec{background:none;-webkit-backdrop-filter:no
   backdrop-filter:none;border:0;border-radius:0;box-shadow:none}
 body.theme-yoimiya .rec-day-card .rec + .rec{border-top:1px solid rgba(255,150,80,.16)}
 body.theme-yoimiya .rec-day-card .rec.selected{background:var(--accent-soft);box-shadow:none}
+/* label: bare at rest, a frosted pill while pinned (same box both states) */
 body.theme-yoimiya .rec-day-lbl{
-  background:linear-gradient(180deg,rgba(48,28,54,.9),rgba(38,22,46,.85));
+  background:none;width:fit-content;max-width:100%;padding:4px 11px 5px;
+  border-radius:999px;margin:0 0 6px 2px;border:1px solid transparent}
+body.theme-yoimiya .rec-day-lbl.pinned{
+  background:rgba(48,28,54,.92);border-color:rgba(255,150,80,.26);
   -webkit-backdrop-filter:blur(13px) saturate(1.5);
-  backdrop-filter:blur(13px) saturate(1.5);
-  border-radius:0 0 12px 12px}
+  backdrop-filter:blur(13px) saturate(1.5)}
 
 /* fiery glossy buttons */
 body.theme-yoimiya .btn-primary,

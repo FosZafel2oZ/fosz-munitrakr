@@ -1638,6 +1638,26 @@ function appendDayGroups(wrap, list, buildRow) {
     day.appendChild(card);
     wrap.appendChild(day);
   });
+  observeDayLabels();
+}
+// .pinned on a .rec-day-lbl while it is stuck under the top bar (aero /
+// yoimiya draw it as a pill then). syncTopbarHeight (re)builds the observer
+// with the root's top inset = bar height + 1px, so a stuck label (top == bar
+// bottom) is clipped by exactly 1px; a label clipped at the viewport bottom
+// (scrolling in) or scrolled fully out (ratio 0) is not pinned.
+let dayLblObserver = null;
+let dayLblBarH = null;
+function onDayLabels(entries) {
+  entries.forEach((e) => {
+    const ratio = e.intersectionRatio;
+    e.target.classList.toggle("pinned", ratio > 0 && ratio < 1 && !!e.rootBounds &&
+      e.boundingClientRect.top <= e.rootBounds.top + 1);
+  });
+}
+function observeDayLabels() {
+  if (!dayLblObserver) return;
+  dayLblObserver.disconnect();
+  document.querySelectorAll(".rec-day-lbl").forEach((l) => dayLblObserver.observe(l));
 }
 
 function bindRuleBadge(el, r) {
@@ -5354,11 +5374,22 @@ if (convertModalEl) convertModalEl.addEventListener("click", (e) => {
 /* ---------------- Boot ---------------- */
 // --topbar-h = the fixed top bar's height, so the sticky day labels pin
 // flush under it (styles.css falls back to its 72px + safe-area estimate).
+// A new height also rebuilds the day-label observer (see observeDayLabels).
 function syncTopbarHeight() {
   const bar = document.querySelector(".topbar");
   if (!bar) return;
-  document.documentElement.style.setProperty(
-    "--topbar-h", bar.getBoundingClientRect().height + "px");
+  const h = bar.getBoundingClientRect().height;
+  document.documentElement.style.setProperty("--topbar-h", h + "px");
+  if (h === dayLblBarH || typeof IntersectionObserver !== "function") return;
+  dayLblBarH = h;
+  if (dayLblObserver) dayLblObserver.disconnect();
+  dayLblObserver = new IntersectionObserver(onDayLabels, {
+    // 0 too: with [1] alone Chromium reports no change when a pushed-off
+    // label goes from partly visible to fully out, so it would stay pinned
+    threshold: [0, 1],
+    rootMargin: "-" + (h + 1) + "px 0px 0px 0px",
+  });
+  observeDayLabels();
 }
 (async function boot() {
   loadStore();
