@@ -2,8 +2,10 @@
    (authorization-code flow with PKCE, spec §5.2 step 2). */
 import {
   GOOGLE_AUTH_URL, SCOPES, isConfigured, validState, validChallenge,
-  text, htmlPage,
+  fromApp, escapeHtml, text, htmlPage,
 } from "../../../lib/drive-server.js";
+
+const START_FROM_APP = "Start connecting from MuniTrakr → Settings → Backup & Restore.";
 
 export async function onRequestGet({ request, env }) {
   if (!isConfigured(env)) {
@@ -12,6 +14,14 @@ export async function onRequestGet({ request, env }) {
       `<h1 class="bad">Drive backup isn't set up on this site yet.</h1>
 <p>Go back to MuniTrakr. Your data is safe on your device.</p>`,
       503
+    );
+  }
+  // Anti-phishing: only the app itself may start a connect (spec §5.2 step 2).
+  if (!fromApp(request)) {
+    return htmlPage(
+      "MuniTrakr",
+      `<h1 class="bad">${escapeHtml(START_FROM_APP)}</h1>`,
+      403
     );
   }
   const q = new URL(request.url).searchParams;

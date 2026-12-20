@@ -98,8 +98,13 @@ function fakeFetch(reply) {
   return calls;
 }
 
-function get(p) {
-  return new Request(ORIGIN + p);
+function get(p, headers = {}) {
+  return new Request(ORIGIN + p, { headers });
+}
+
+// A navigation from the app itself (what a browser sends for location.href).
+function startReq(p, headers = { "Sec-Fetch-Site": "same-origin", Referer: ORIGIN + "/" }) {
+  return get(p, headers);
 }
 
 function post(p, body, headers = {}) {
@@ -170,7 +175,7 @@ stest("config: not configured / not public when values are missing", async (m) =
 
 stest("start: 302 to Google with every PKCE / offline parameter", async (m) => {
   const env = fakeEnv();
-  const res = await m.start.onRequestGet({ request: get(`/api/drive/start?state=${STATE}&challenge=${CHALLENGE}`), env });
+  const res = await m.start.onRequestGet({ request: startReq(`/api/drive/start?state=${STATE}&challenge=${CHALLENGE}`), env });
   assert.equal(res.status, 302);
   isNoStore(res);
   const loc = new URL(res.headers.get("Location"));
@@ -203,7 +208,7 @@ stest("start: bad state / challenge → 400 plain text", async (m) => {
     `?state=${STATE}&challenge=${CHALLENGE.slice(1)}.`,
   ];
   for (const qs of bad) {
-    const res = await m.start.onRequestGet({ request: get("/api/drive/start" + qs), env: fakeEnv() });
+    const res = await m.start.onRequestGet({ request: startReq("/api/drive/start" + qs), env: fakeEnv() });
     assert.equal(res.status, 400, qs);
     assert.match(res.headers.get("Content-Type"), /^text\/plain/);
     assert.equal(res.headers.get("Location"), null);
@@ -212,12 +217,49 @@ stest("start: bad state / challenge → 400 plain text", async (m) => {
 
 stest("start: unconfigured → 503 page", async (m) => {
   const res = await m.start.onRequestGet({
-    request: get(`/api/drive/start?state=${STATE}&challenge=${CHALLENGE}`),
+    request: startReq(`/api/drive/start?state=${STATE}&challenge=${CHALLENGE}`),
     env: fakeEnv({ GOOGLE_CLIENT_SECRET: "" }),
   });
   assert.equal(res.status, 503);
   assert.match(res.headers.get("Content-Type"), /^text\/html/);
   assert.match(await res.text(), /isn't set up on this site yet/);
+});
+
+stest("start: only navigations from the app itself are accepted (anti-phishing)", async (m) => {
+  const URL_OK = `/api/drive/start?state=${STATE}&challenge=${CHALLENGE}`;
+  const cases = [
+    [{ "Sec-Fetch-Site": "same-origin" }, 302, "same-origin header"],
+    [{ "Sec-Fetch-Site": "Same-Origin " }, 302, "same-origin, case/space-insensitive"],
+    [{ "Sec-Fetch-Site": "none" }, 403, "none (typed / pasted link)"],
+    [{ "Sec-Fetch-Site": "cross-site" }, 403, "cross-site"],
+    [{ "Sec-Fetch-Site": "same-site" }, 403, "same-site"],
+    [{ "Sec-Fetch-Site": "cross-site", Referer: ORIGIN + "/" }, 403, "header wins over Referer"],
+    [{ Referer: ORIGIN + "/" }, 302, "no header + same-origin Referer"],
+    [{ Referer: ORIGIN + "/index.html?x=1" }, 302, "no header + same-origin Referer with path"],
+    [{ Referer: "https://evil.test/" }, 403, "no header + other-origin Referer"],
+    [{ Referer: ORIGIN + ".evil.test/" }, 403, "no header + look-alike host"],
+    [{ Referer: ORIGIN }, 403, "no header + Referer without trailing /"],
+    [{ Referer: "http://app.test/" }, 403, "no header + other scheme"],
+    [{ Referer: "not a url" }, 403, "no header + junk Referer"],
+    [{}, 403, "both absent"],
+  ];
+  for (const [headers, status, label] of cases) {
+    const res = await m.start.onRequestGet({ request: startReq(URL_OK, headers), env: fakeEnv() });
+    assert.equal(res.status, status, label);
+    isNoStore(res);
+    if (status === 403) {
+      assert.equal(res.headers.get("Location"), null, label);
+      assert.match(res.headers.get("Content-Type"), /^text\/html/);
+      assert.match(await res.text(), /Start connecting from MuniTrakr → Settings → Backup &amp; Restore\./);
+    } else {
+      assert.match(res.headers.get("Location"), /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
+    }
+  }
+  // Order: config (503) before the origin check; origin check (403) before params (400).
+  const r503 = await m.start.onRequestGet({ request: startReq(URL_OK, {}), env: fakeEnv({ DRIVE_HANDOFF: undefined }) });
+  assert.equal(r503.status, 503);
+  const r403 = await m.start.onRequestGet({ request: startReq("/api/drive/start?state=bad", {}), env: fakeEnv() });
+  assert.equal(r403.status, 403);
 });
 
 // ---- callback --------------------------------------------------------------
