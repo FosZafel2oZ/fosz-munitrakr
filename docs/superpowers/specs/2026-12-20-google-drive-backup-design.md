@@ -1,6 +1,6 @@
 # Automatic Google Drive backup — design (v100)
 
-Status: for Bill's approval · 2026-12-20 (builder check done; Bill's answers folded in)
+Status: **approved by Bill** · 2026-12-20 (builder check done; Bill's answers, the cloud button and compact files folded in)
 
 ## 1. Intent
 
@@ -79,7 +79,7 @@ Works whether Google's redirect lands back in the standalone app (it claims on l
 ### 5.4 Drive layout and calls (browser → Drive REST v3, `fetch` with Bearer)
 
 - **Folder** "MuniTrakr Backups" in My Drive root. Found with `files.list` `q = name='MuniTrakr Backups' and mimeType='application/vnd.google-apps.folder' and trashed=false` (with `drive.file` only app-created folders are visible); created if none. `folderId` cached in `fin_drive`; a 404 / trashed folder → look up again / recreate.
-- **Daily file** `munitrakr-backup-YYYY-MM-DD.json` (**local** date of the backup). Content = exactly the JSON the manual "Back up" makes (`JSON.stringify(store, null, 2)`), so a file downloaded from Drive restores through the existing file Restore too.
+- **Daily file** `munitrakr-backup-YYYY-MM-DD.json` (**local** date of the backup). Content = the same store the manual "Back up" saves, but **compact** (`JSON.stringify(store)`, no indentation — about 30% smaller; Bill approved). `JSON.parse` reads both forms, so a file downloaded from Drive restores through the existing file Restore too.
 - **Upload:** today's file exists (look up by name in the folder, or cached id for today) → `PATCH https://www.googleapis.com/upload/drive/v3/files/{id}?uploadType=media`; else `POST …/upload/drive/v3/files?uploadType=multipart` with `{ name, parents: [folderId], mimeType: "application/json" }`.
 - **Retention:** after creating a **new** day's file, list the folder's `munitrakr-backup-*.json` files and delete all but the newest **30** by the date in the name (pure helper decides; ignore files whose name doesn't parse). Files the person put in the folder themselves are invisible to `drive.file` and never touched.
 
@@ -132,6 +132,19 @@ All three themes (default, aero, yoimiya) use the existing `.settings-block` / `
 
 `isStoreEmpty(store)`, `driveBackupName(date)` / `parseDriveBackupName(name)`, `pickBackupsToDelete(names, keep)` (ignores names that are not exactly `munitrakr-backup-YYYY-MM-DD.json`, so `-kept` copies are never deleted), `shouldAutoBackup({ connected, online, empty, running, checkPending, dirty, lastSuccessAt, now, trigger })`, `relativeBackupTime(ms, now)`. Function logic (state validation, id_token email extraction, Google error mapping) is unit-tested in Node by importing the ESM handlers with a fake `fetch` and an in-memory KV.
 
+### 5.11 Cloud button (top-right status + quick backup)
+
+- A third floating button `#syncBtn` (same `.float-btn` look and per-theme styling as `#summaryBtn` / `#settingsBtn`), **shown only while this device is connected** to Drive (has a refresh token, or has just lost access — see Problem). Placement: MuniTrakr — left of the chart button (`right` offset = the settings offset + 100px); DebtTrakr (no chart button) — left of the gear (+ 50px). Hidden on the same pages as the chart button (Settings, Summary, category Edit). While it shows, `.topbar` gets enough right padding (about 168px instead of 118px) so the long date ellipsises before the three buttons, never under them.
+- **Icon** (Bill's pick, mockup `C:\Users\FosZ-Desktop\Desktop\mockups\drive-backup\cloud-f.png`): a line cloud open at its bottom-right, with the state symbol in that gap. 24×24 viewBox, stroke 2, round caps/joins. Cloud `M12 18H7a5 5 0 0 1-.7-9.95A6 6 0 0 1 17.7 9a4 4 0 0 1 3.1 2.6`; ✓ `M14.6 17.4l2.3 2.3 4.6-4.8` (stroke 2.3, colour `var(--in)`); ↑ `M18 21.5v-7.5M15.1 16.8 18 13.9l2.9 2.9` (2.2); ✕ `M14.8 14.8l6 6M20.8 14.8l-6 6` (2.2); ! `M18 13.8v4.4M18 21.2v.1` (2.4).
+- **States** (from `fin_drive` + whether a run is in progress):
+  - **Up to date** (not dirty, last run succeeded): normal button colours, cloud + green ✓. Tap → a small bubble under the button for 3 s: "✓ Backed up <relative time>" and the account email on a second muted line.
+  - **Changes waiting** (dirty, including during the 10 s debounce, or never backed up yet): accent colour (`color` and `border-color: var(--accent)`), cloud + ↑. Tap → back up now.
+  - **Uploading**: as Changes waiting, the ↑ pulses (opacity animation, off under `prefers-reduced-motion`). Tap → nothing new (the bubble says "Backing up…").
+  - **No internet** (last error `offline`, or `navigator.onLine` false with changes waiting): red (`var(--out)`), cloud + ✕. Tap → try now; still offline → bubble "No internet — will back up when you're online" (red border).
+  - **Problem** (`revoked`, `drive` or `server` error): red, cloud + !. Tap → `revoked` opens Settings at the Backup & Restore block (expanded); other problems try again, and on a new failure the bubble shows the error line from §5.7.
+- The connect check (§5.5) waiting for a choice counts as **Changes waiting**, and a tap opens that dialog. `aria-label` follows the state ("Backed up", "Back up now", "Backing up", "Backup failed — no internet", "Backup problem").
+- The button reflects state changes immediately (every scheduler transition re-renders it). It exists in all three themes; check that the green ✓ and the accent/red borders read on aero's light buttons.
+
 ## 6. Decided by Bill (verbatim intent)
 
 - Approach A; each person's own Google Drive; automatic.
@@ -141,6 +154,8 @@ All three themes (default, aero, yoimiya) use the existing `.settings-block` / `
 - Files visible in a "MuniTrakr Backups" folder.
 - When connecting and Drive already has backups: ask **Restore from Drive / Upload from this phone / Cancel** — no "Not now"; Cancel goes back and does not connect Drive.
 - Keep the feature hidden until Bill has tested it on his phone; then he opens it to everyone.
+- A cloud button next to the chart button: shows pending / up to date (and problems); tap backs up immediately when changes are waiting. Icon: option F with the symbol at the bottom-right.
+- Compact JSON for the Drive files.
 
 **Controller's calls (Bill can overrule):** the "-kept" copy of the newest old backup before "Upload from this phone"; the callback page says "tap Done" outside the app window instead of linking to `/`; unlock by tapping the version line 5 times; `DRIVE_BACKUP_PUBLIC` as the switch; the 10 s debounce, 24 h staleness, 30-file retention by date in the name; `isStoreEmpty` = no records and no debts.
 
