@@ -4483,6 +4483,7 @@ function openSettings() {
   );
   renderCatList();
   renderCurManager();
+  driveOnSettingsOpen(); // Google Drive part: config check, claim, connect check
 }
 
 /* ---- Backup / Restore (data lives only on this device) ---- */
@@ -4531,6 +4532,29 @@ $("#shareBackupBtn").addEventListener("click", async () => {
       err && err.name === "AbortError" ? "" : "Backup not shared.";
   }
 });
+const RESTORE_CONFIRM =
+  "Restore will REPLACE all current data on this device with the backup. Continue?";
+// Throws "Not a valid backup file" unless `data` (parsed JSON) looks like a backup.
+function checkBackupData(data) {
+  if (!data || typeof data !== "object" || !Array.isArray(data.records))
+    throw new Error("Not a valid backup file");
+}
+// Replaces this device's data with a parsed backup and reloads: the same
+// check and normalisation the file Restore always used. Shared by the file
+// Restore and Restore from Drive. Throws on invalid data (nothing written).
+// fin_drive is not touched, so a Drive connection survives a restore.
+// msgEl: where "Restored. Reloading…" shows (default #backupMsg).
+function applyBackupData(data, msgEl) {
+  checkBackupData(data);
+  store = data;
+  if (!store.settings) store.settings = defaultSettings();
+  if (!store.profile) store.profile = { displayName: "Me" };
+  saveStore();
+  const m = msgEl || $("#backupMsg");
+  m.style.color = "var(--in)";
+  m.textContent = "Restored. Reloading…";
+  setTimeout(() => location.reload(), 700);
+}
 $("#restoreInput").addEventListener("change", (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -4538,23 +4562,12 @@ $("#restoreInput").addEventListener("change", (e) => {
   reader.onload = () => {
     try {
       const data = JSON.parse(reader.result);
-      if (!data || typeof data !== "object" || !Array.isArray(data.records))
-        throw new Error("Not a valid backup file");
-      if (
-        !confirm(
-          "Restore will REPLACE all current data on this device with the backup. Continue?"
-        )
-      ) {
+      checkBackupData(data);
+      if (!confirm(RESTORE_CONFIRM)) {
         e.target.value = "";
         return;
       }
-      store = data;
-      if (!store.settings) store.settings = defaultSettings();
-      if (!store.profile) store.profile = { displayName: "Me" };
-      saveStore();
-      $("#backupMsg").style.color = "var(--in)";
-      $("#backupMsg").textContent = "Restored. Reloading…";
-      setTimeout(() => location.reload(), 700);
+      applyBackupData(data);
     } catch (err) {
       $("#backupMsg").style.color = "";
       $("#backupMsg").textContent = "Restore failed: " + err.message;
@@ -4563,6 +4576,838 @@ $("#restoreInput").addEventListener("change", (e) => {
   };
   reader.readAsText(file);
 });
+
+/* ================================================================
+   Google Drive backup — Drive client, Settings section, connect flow,
+   connect check, Restore from Drive, rollout gate.
+   Spec: docs/superpowers/specs/2026-12-20-google-drive-backup-design.md §5.
+   The automatic triggers and the cloud button (Task 4) build on:
+     readDrive() / writeDrive(patch) / clearDrive()   fin_drive read / write
+     runDriveBackup({ trigger })                       one backup run
+     driveChanged() + window "drivechange" event       "state changed" hook
+     driveRunning / driveChecking                      run / connect check busy
+     markDriveDirty()                                  a change not in Drive yet
+   Google credentials live only in fin_drive (refresh token) and in memory
+   (access token): never in fin_store, a backup file, the DOM or a URL.
+   ================================================================ */
+const DRIVE_KEY = "fin_drive"; // connection state — its own key, never inside fin_store
+const DRIVE_UNLOCK_KEY = "fin_drive_unlock"; // rollout-gate unlock: { driveUnlocked: true }
+const DRIVE_FOLDER_NAME = "MuniTrakr Backups";
+const DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder";
+const DRIVE_API = "https://www.googleapis.com/drive/v3/files";
+const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
+const DRIVE_PENDING_MAX = 10 * 60 * 1000; // a connect older than this has timed out
+const DRIVE_KEEP = 30; // daily files kept in Drive
+// Status-line text per lastError.kind (Settings; Task 4's bubble reuses it).
+const DRIVE_ERR_TEXT = {
+  offline: "Not backed up — no internet. Will retry.",
+  revoked: "Google access was removed.",
+  drive: "Not backed up — Google Drive didn't accept the backup. Will retry.",
+  server: "Not backed up — the backup server didn't answer. Will retry.",
+};
+// Shorter text for the dialogs (restore, connect check).
+const DRIVE_PROBLEM_TEXT = {
+  offline: "No internet — try again when you're online.",
+  revoked: "Google access was removed.",
+  drive: "Google Drive didn't answer as expected — try again.",
+  server: "The backup server didn't answer — try again.",
+};
+const DRIVE_LOGO =
+  '<svg viewBox="0 0 87.3 78" aria-hidden="true"><path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/><path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/><path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/><path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/><path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/><path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/></svg>';
+const DRIVE_UP_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>';
+
+// Stale-cache guard: an older cached finance-helpers.js lacks these → the
+// Drive part stays hidden and nothing Drive-related runs.
+function driveHelpersOk() {
+  return typeof isStoreEmpty === "function" && typeof driveBackupName === "function" &&
+    typeof parseDriveBackupName === "function" && typeof keptBackupName === "function" &&
+    typeof pickBackupsToDelete === "function" && typeof latestBackup === "function" &&
+    typeof shouldAutoBackup === "function" && typeof relativeBackupTime === "function" &&
+    typeof syncButtonState === "function" && typeof humanSize === "function";
+}
+
+/* fin_drive (JSON in localStorage; corrupt → treated as empty):
+     refreshToken   Google refresh token — only while connected
+     email          the Google account ("" when Google didn't say); kept after access was removed
+     folderId       cached id of the "MuniTrakr Backups" folder
+     todayFile      { name, id, folderId } — the daily file this device last wrote
+     lastSuccessAt  ms of the last successful backup
+     lastError      { at, kind: "offline" | "revoked" | "drive" | "server", message } or null
+     dirty          true = changes not in Drive yet
+     pending        { connectId, verifier, startedAt } while connecting (≤ 10 min)
+     checkPending   true = connected, but the connect check still waits for a choice
+     config         last GET /api/drive/config answer { configured, public }
+     connectNote    line for the Not connected state ("Connection timed out — try again", "Not connected: …") */
+function readDrive() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRIVE_KEY) || "null");
+    return d && typeof d === "object" && !Array.isArray(d) ? d : {};
+  } catch {
+    return {};
+  }
+}
+// Merges `patch` into fin_drive (a key set to undefined is removed), then
+// tells everyone (driveChanged). Returns the new state.
+function writeDrive(patch) {
+  const d = Object.assign(readDrive(), patch);
+  Object.keys(d).forEach((k) => { if (d[k] === undefined) delete d[k]; });
+  try { localStorage.setItem(DRIVE_KEY, JSON.stringify(d)); } catch {}
+  driveChanged();
+  return d;
+}
+// Forgets the connection (Disconnect, connect-check Cancel). Keeps only the
+// rollout-gate cache, which is not connection state.
+function clearDrive() {
+  const cfg = readDrive().config;
+  try {
+    if (cfg) localStorage.setItem(DRIVE_KEY, JSON.stringify({ config: cfg }));
+    else localStorage.removeItem(DRIVE_KEY);
+  } catch {}
+  driveAccess = null;
+  driveChanged();
+}
+function driveUnlocked() {
+  try {
+    const u = JSON.parse(localStorage.getItem(DRIVE_UNLOCK_KEY) || "null");
+    return !!(u && u.driveUnlocked === true);
+  } catch {
+    return false;
+  }
+}
+
+let driveRunning = false; // a backup run is in progress (runDriveBackup)
+let driveChecking = false; // the connect check is listing Drive
+let driveAccess = null; // { token, exp } — Google access token, memory only
+let driveTokenReq = null; // the one token request in flight
+let driveClaiming = null; // the one claim request in flight
+let driveDirtyGen = 0; // bumped by markDriveDirty: a change during a run keeps `dirty`
+let driveCheck = null; // { files, folderId } the open connect-check dialog is about
+
+// The "state changed" hook: every fin_drive write and every run / check
+// start and end comes through here. Re-renders the Settings section and
+// fires window "drivechange" (Task 4's cloud button listens to it).
+function driveChanged() {
+  renderDriveSection();
+  try { window.dispatchEvent(new Event("drivechange")); } catch {}
+}
+// A change that isn't in Drive yet (Task 4 calls this from every fin_store
+// write; here it is used when a connection finishes with data on the phone).
+function markDriveDirty() {
+  driveDirtyGen++;
+  if (readDrive().dirty !== true) writeDrive({ dirty: true });
+}
+
+function driveErr(kind, status) {
+  const e = new Error(kind);
+  e.kind = kind;
+  if (status) e.status = status;
+  return e;
+}
+const driveErrKind = (e) => (e && DRIVE_ERR_TEXT[e.kind] ? e.kind : "drive");
+
+/* ---- PKCE + random ids (WebCrypto), base64url without padding ---- */
+function b64url(bytes) {
+  let s = "";
+  bytes.forEach((b) => (s += String.fromCharCode(b)));
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function randomB64url(n) {
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return b64url(a);
+}
+async function pkceChallenge(verifier) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return b64url(new Uint8Array(h));
+}
+
+/* ---- Our server (/api/drive/*): JSON POSTs with a timeout ---- */
+// Resolves { res, body } (body null when not JSON); rejects only when the
+// request itself failed (offline, timeout).
+async function driveApiPost(path, payload) {
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : 0;
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal: ctl ? ctl.signal : undefined,
+    });
+    let body = null;
+    try { body = await res.json(); } catch {}
+    return { res, body };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ---- Access token: memory only, renewed 60 s before it expires ---- */
+function driveToken(force) {
+  if (!force && driveAccess && Date.now() < driveAccess.exp - 60000)
+    return Promise.resolve(driveAccess.token);
+  if (!driveTokenReq)
+    driveTokenReq = driveTokenFetch().finally(() => { driveTokenReq = null; });
+  return driveTokenReq;
+}
+async function driveTokenFetch() {
+  const rt = readDrive().refreshToken;
+  if (!rt) throw driveErr("revoked");
+  let r;
+  try {
+    r = await driveApiPost("/api/drive/token", { refreshToken: rt });
+  } catch {
+    throw driveErr("offline");
+  }
+  const b = r.body;
+  if (b && b.status === "revoked") {
+    // Access was removed in the Google account (or unused for 6 months):
+    // drop the refresh token, keep the email, stop trying.
+    driveAccess = null;
+    if (readDrive().refreshToken === rt)
+      writeDrive({ refreshToken: undefined, checkPending: undefined,
+        lastError: { at: Date.now(), kind: "revoked", message: DRIVE_ERR_TEXT.revoked } });
+    throw driveErr("revoked");
+  }
+  if (!r.res.ok || !b || b.status !== "ok" || typeof b.accessToken !== "string" || !b.accessToken)
+    throw driveErr("server");
+  const secs = Number(b.expiresIn) > 0 ? Number(b.expiresIn) : 3600;
+  driveAccess = { token: b.accessToken, exp: Date.now() + secs * 1000 };
+  return driveAccess.token;
+}
+
+/* ---- Drive REST v3 (fetch + Bearer) ---- */
+// A Drive call with the access token; a 401 fetches a new token once and
+// retries. Resolves the Response (any status); rejects with a driveErr.
+async function driveFetch(url, opts, retried) {
+  const o = opts || {};
+  const token = await driveToken(false);
+  let res;
+  try {
+    res = await fetch(url, Object.assign({}, o, {
+      headers: Object.assign({}, o.headers, { Authorization: "Bearer " + token }),
+    }));
+  } catch {
+    throw driveErr("offline");
+  }
+  if (res.status === 401 && !retried) {
+    driveAccess = null;
+    return driveFetch(url, o, true);
+  }
+  return res;
+}
+async function driveJson(url, opts) {
+  const res = await driveFetch(url, opts);
+  if (!res.ok) throw driveErr("drive", res.status);
+  try { return await res.json(); } catch { throw driveErr("drive"); }
+}
+const driveQ = (s) => String(s).replace(/['\\]/g, "\\$&");
+// The backup folder's id: the cached one while it exists and isn't trashed,
+// else found by name, else (create) a new one. null when none and !create.
+async function driveFolder(create) {
+  const d = readDrive();
+  if (d.folderId) {
+    const res = await driveFetch(DRIVE_API + "/" + encodeURIComponent(d.folderId) + "?fields=id,trashed");
+    if (res.ok) {
+      let f = null;
+      try { f = await res.json(); } catch {}
+      if (f && !f.trashed) return d.folderId;
+    } else if (res.status !== 404) {
+      throw driveErr("drive", res.status);
+    }
+  }
+  const q = "name='" + driveQ(DRIVE_FOLDER_NAME) + "' and mimeType='" + DRIVE_FOLDER_MIME + "' and trashed=false";
+  const r = await driveJson(DRIVE_API + "?q=" + encodeURIComponent(q) +
+    "&fields=" + encodeURIComponent("files(id,name)") + "&pageSize=10");
+  let id = r && Array.isArray(r.files) && r.files[0] && r.files[0].id ? r.files[0].id : null;
+  if (!id && create) {
+    const f = await driveJson(DRIVE_API + "?fields=id", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: DRIVE_FOLDER_NAME, mimeType: DRIVE_FOLDER_MIME }),
+    });
+    id = f && f.id ? f.id : null;
+    if (!id) throw driveErr("drive");
+  }
+  if (id !== (d.folderId || null)) writeDrive({ folderId: id || undefined, todayFile: undefined });
+  return id;
+}
+// Every file in the folder this app can see: [{ id, name, size, modifiedTime }].
+async function driveListFolder(folderId) {
+  const files = [];
+  let page = "";
+  do {
+    const q = "'" + driveQ(folderId) + "' in parents and trashed=false";
+    const r = await driveJson(DRIVE_API + "?q=" + encodeURIComponent(q) +
+      "&fields=" + encodeURIComponent("nextPageToken,files(id,name,size,modifiedTime)") +
+      "&pageSize=100" + (page ? "&pageToken=" + encodeURIComponent(page) : ""));
+    (r && Array.isArray(r.files) ? r.files : []).forEach((f) => {
+      if (f && typeof f.id === "string" && typeof f.name === "string") files.push(f);
+    });
+    page = r && typeof r.nextPageToken === "string" ? r.nextPageToken : "";
+  } while (page && files.length < 2000);
+  return files;
+}
+// Writes `content` as today's file `name`: PATCH the existing one (cached id,
+// else looked up by name), else create it. Resolves { id, created }.
+async function driveUpload(folderId, name, content) {
+  const tf = readDrive().todayFile;
+  let id = tf && tf.name === name && tf.folderId === folderId ? tf.id : null;
+  if (!id) {
+    const same = (await driveListFolder(folderId)).find((f) => f.name === name);
+    id = same ? same.id : null;
+  }
+  if (id) {
+    const res = await driveFetch(DRIVE_UPLOAD + "/" + encodeURIComponent(id) + "?uploadType=media&fields=id", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: content,
+    });
+    if (res.ok) {
+      writeDrive({ todayFile: { name, id, folderId } });
+      return { id, created: false };
+    }
+    if (res.status !== 404) throw driveErr("drive", res.status);
+    // the file is gone (deleted by hand) → create it again
+  }
+  const b = "mtk" + randomB64url(18);
+  const meta = JSON.stringify({ name, parents: [folderId], mimeType: "application/json" });
+  const body =
+    "--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + meta + "\r\n" +
+    "--" + b + "\r\nContent-Type: application/json\r\n\r\n" + content + "\r\n" +
+    "--" + b + "--";
+  const f = await driveJson(DRIVE_UPLOAD + "?uploadType=multipart&fields=id", {
+    method: "POST",
+    headers: { "Content-Type": "multipart/related; boundary=" + b },
+    body,
+  });
+  if (!f || !f.id) throw driveErr("drive");
+  writeDrive({ todayFile: { name, id: f.id, folderId } });
+  return { id: f.id, created: true };
+}
+// After a new day's file: keep the newest DRIVE_KEEP daily files. The helper
+// ignores names that aren't exactly a daily file, so "-kept" copies stay.
+async function driveRetention(folderId) {
+  const files = await driveListFolder(folderId);
+  for (const f of pickBackupsToDelete(files, DRIVE_KEEP)) {
+    const res = await driveFetch(DRIVE_API + "/" + encodeURIComponent(f.id), { method: "DELETE" });
+    if (!res.ok && res.status !== 404) throw driveErr("drive", res.status);
+  }
+}
+// A backup file's content, parsed (SyntaxError when it isn't JSON).
+async function driveDownload(id) {
+  const res = await driveFetch(DRIVE_API + "/" + encodeURIComponent(id) + "?alt=media");
+  if (!res.ok) throw driveErr("drive", res.status);
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("Not a valid backup file");
+  }
+}
+
+/* ---- One backup run ----
+   runDriveBackup({ trigger }) uploads the store (compact JSON) as today's
+   file, then (new day's file only) applies retention. trigger: "manual"
+   (Back up now), "connect" (a connection just finished) or one of Task 4's
+   automatic triggers — this function does not gate on it (the scheduler asks
+   shouldAutoBackup first). Never uploads an empty store, nothing before the
+   connect check's choice, nothing while another run is going.
+   Success: lastSuccessAt = now, dirty = false (unless a change came in during
+   the run), lastError = null. Failure: lastError = { at, kind, message },
+   dirty untouched. Resolves { ok, reason?, created? }. */
+async function runDriveBackup({ trigger } = {}) {
+  if (!driveHelpersOk()) return { ok: false, reason: "unsupported" };
+  const d = readDrive();
+  if (!d.refreshToken) return { ok: false, reason: "not-connected" };
+  if (d.checkPending) return { ok: false, reason: "check-pending" };
+  if (driveRunning) return { ok: false, reason: "running" };
+  loadStore();
+  if (isStoreEmpty(store)) return { ok: false, reason: "empty" };
+  const content = JSON.stringify(store); // compact (spec §5.4)
+  const gen = driveDirtyGen;
+  driveRunning = true;
+  driveChanged();
+  let out;
+  try {
+    if (navigator.onLine === false) throw driveErr("offline");
+    const folderId = await driveFolder(true);
+    const up = await driveUpload(folderId, driveBackupName(new Date()), content);
+    if (up.created) {
+      // The backup itself landed; a failed clean-up is retried after the next new day's file.
+      try { await driveRetention(folderId); } catch {}
+    }
+    out = { ok: true, created: up.created, trigger };
+  } catch (e) {
+    out = { ok: false, reason: driveErrKind(e), trigger };
+  }
+  driveRunning = false;
+  if (!readDrive().refreshToken) {
+    // disconnected (or access removed) during the run: write nothing back
+    driveChanged();
+  } else if (out.ok) {
+    writeDrive({ lastSuccessAt: Date.now(), lastError: null, dirty: driveDirtyGen !== gen });
+  } else {
+    writeDrive({ lastError: { at: Date.now(), kind: out.reason, message: DRIVE_ERR_TEXT[out.reason] } });
+  }
+  return out;
+}
+
+/* ---- Connect flow (spec §5.2, app side) ---- */
+// Step 1: make connectId + PKCE pair, remember them, go to our start page in
+// THIS page (the server only accepts navigations coming from the app itself:
+// Sec-Fetch-Site / Referer — so never a new window, never a no-referrer policy).
+async function driveConnect() {
+  if (navigator.onLine === false) {
+    driveSay("No internet — connect when you're online.", "err");
+    return;
+  }
+  if (!window.crypto || !crypto.subtle || !crypto.getRandomValues) {
+    driveSay("This browser can't connect to Google Drive.", "err");
+    return;
+  }
+  let connectId, verifier, challenge;
+  try {
+    connectId = randomB64url(24); // 32 chars
+    verifier = randomB64url(32); // 43 chars
+    challenge = await pkceChallenge(verifier);
+  } catch {
+    driveSay("This browser can't connect to Google Drive.", "err");
+    return;
+  }
+  writeDrive({ pending: { connectId, verifier, startedAt: Date.now() }, connectNote: undefined });
+  location.href = "/api/drive/start?state=" + encodeURIComponent(connectId) +
+    "&challenge=" + encodeURIComponent(challenge);
+}
+// Step 4: claim the parked code. One request at a time; a pending connect
+// older than 10 min turns into "timed out". fromButton: say why nothing
+// happened (Finish connecting) — also when it joins a claim already in flight.
+let driveClaimLoud = false;
+function driveClaim(fromButton) {
+  if (fromButton) driveClaimLoud = true;
+  if (!driveClaiming)
+    driveClaiming = driveClaimOnce().finally(() => {
+      driveClaiming = null;
+      driveClaimLoud = false;
+    });
+  return driveClaiming;
+}
+async function driveClaimOnce() {
+  const loud = () => driveClaimLoud;
+  if (!driveHelpersOk()) return;
+  const p = readDrive().pending;
+  if (!p || typeof p !== "object") return;
+  if (!(Date.now() - Number(p.startedAt) <= DRIVE_PENDING_MAX)) {
+    writeDrive({ pending: undefined, connectNote: "Connection timed out — try again" });
+    return;
+  }
+  let r;
+  try {
+    r = await driveApiPost("/api/drive/claim", { connectId: p.connectId, verifier: p.verifier });
+  } catch {
+    if (loud()) driveSay("Couldn't reach the server — check your internet and try again.", "err");
+    return;
+  }
+  const b = r.body || {};
+  // Still the same connect? (A claim that already returned ok cleared
+  // `pending`, so a later "denied" for that connectId is ignored here.)
+  const cur = readDrive().pending;
+  const same = !!(cur && cur.connectId === p.connectId);
+  if (b.status === "ok" && typeof b.refreshToken === "string" && b.refreshToken) {
+    if (!same) return;
+    const secs = Number(b.expiresIn) > 0 ? Number(b.expiresIn) : 3600;
+    driveAccess = typeof b.accessToken === "string" && b.accessToken
+      ? { token: b.accessToken, exp: Date.now() + secs * 1000 } : null;
+    // Step 5: connected, but nothing uploads until the connect check is done.
+    writeDrive({
+      refreshToken: b.refreshToken,
+      email: typeof b.email === "string" ? b.email : "",
+      pending: undefined, connectNote: undefined, checkPending: true,
+      lastError: null, lastSuccessAt: undefined, dirty: undefined,
+      folderId: undefined, todayFile: undefined,
+    });
+    driveSay("");
+    driveConnectCheck();
+    return;
+  }
+  if (b.status === "denied") {
+    if (same) writeDrive({ pending: undefined,
+      connectNote: "Not connected: " + (typeof b.reason === "string" && b.reason ? b.reason : "Google sign-in failed — try again") });
+    return;
+  }
+  if (b.status === "expired") {
+    if (same) writeDrive({ pending: undefined, connectNote: "Connection timed out — try again" });
+    return;
+  }
+  // "waiting" is normal for up to about a minute after coming back (the
+  // server's store caches misses); anything else is a server hiccup.
+  if (loud())
+    driveSay(b.status === "waiting"
+      ? "Still waiting for Google — finish signing in there, then come back and tap Finish connecting."
+      : "Couldn't finish connecting — try again in a moment.", b.status === "waiting" ? "mute" : "err");
+}
+
+/* ---- Connect check (spec §5.5): before anything is uploaded ---- */
+async function driveConnectCheck() {
+  if (driveChecking || !driveHelpersOk()) return;
+  const d = readDrive();
+  if (!d.refreshToken || !d.checkPending) return;
+  driveChecking = true;
+  driveChanged();
+  try {
+    const folderId = await driveFolder(false);
+    const files = folderId ? await driveListFolder(folderId) : [];
+    driveChecking = false;
+    if (latestBackup(files)) openDriveCheck(files, folderId);
+    else await driveFinishConnect(); // Drive has no backups
+  } catch (e) {
+    driveChecking = false;
+    const kind = driveErrKind(e);
+    if (kind !== "revoked" && readDrive().refreshToken)
+      writeDrive({ lastError: { at: Date.now(), kind, message: DRIVE_ERR_TEXT[kind] } });
+  } finally {
+    driveChecking = false;
+    driveChanged();
+  }
+}
+// The connection is finished: back up right away unless the phone is empty.
+async function driveFinishConnect() {
+  loadStore();
+  const empty = isStoreEmpty(store);
+  writeDrive({ checkPending: undefined, lastError: null });
+  if (empty) return;
+  markDriveDirty(); // "never backed up yet" reads as changes waiting
+  await runDriveBackup({ trigger: "connect" });
+}
+function driveDayLabel(ymdStr) {
+  const [y, m, d] = ymdStr.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][dt.getDay()] + " " + d + " " +
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1] + " " + y;
+}
+function closeOverlay(m) {
+  if (m) m.classList.add("hidden");
+  if (!document.querySelector(".modal-overlay:not(.hidden)"))
+    document.body.classList.remove("modal-open");
+}
+const driveCheckOpen = () => {
+  const m = $("#driveCheckModal");
+  return !!(m && !m.classList.contains("hidden"));
+};
+function openDriveCheck(files, folderId) {
+  const m = $("#driveCheckModal");
+  if (!m) return;
+  driveCheck = { files, folderId };
+  const latest = latestBackup(files);
+  loadStore();
+  const empty = isStoreEmpty(store);
+  $("#driveCheckBody").innerHTML =
+    "Your Google Drive has MuniTrakr backups (latest <strong>" +
+    escapeHtml(driveDayLabel(parseDriveBackupName(latest.name))) + "</strong>)." +
+    (empty ? " This phone is empty."
+      : " Upload from this phone keeps a copy of that backup in your Drive first.");
+  $("#driveCheckUpload").classList.toggle("hidden", empty);
+  driveCheckBusy(false, "");
+  m.classList.remove("hidden");
+  document.body.classList.add("modal-open");
+}
+function driveCheckBusy(busy, text, kind) {
+  ["#driveCheckRestore", "#driveCheckUpload", "#driveCheckCancel"].forEach((s) => {
+    const b = $(s);
+    if (b) b.disabled = busy;
+  });
+  const msg = $("#driveCheckMsg");
+  if (msg) {
+    msg.style.color = kind === "mute" ? "var(--muted)" : "";
+    msg.textContent = text || "";
+  }
+}
+async function driveCheckRestore() {
+  const c = driveCheck;
+  const latest = c && latestBackup(c.files);
+  if (!latest) return;
+  loadStore();
+  if (!isStoreEmpty(store) && !confirm(RESTORE_CONFIRM)) return;
+  driveCheckBusy(true, "Restoring…", "mute");
+  try {
+    const data = await driveDownload(latest.id);
+    checkBackupData(data);
+    writeDrive({ checkPending: undefined, lastError: null });
+    applyBackupData(data, $("#driveCheckMsg"));
+  } catch (e) {
+    driveCheckBusy(false, e && e.kind ? DRIVE_PROBLEM_TEXT[driveErrKind(e)] : "Restore failed: " + (e && e.message));
+  }
+}
+async function driveCheckUpload() {
+  const c = driveCheck;
+  const latest = c && latestBackup(c.files);
+  if (!latest) return;
+  driveCheckBusy(true, "Keeping a copy of your Drive backup…", "mute");
+  try {
+    // Kept copy of the newest old backup first, so the old device's last
+    // state can always be restored (its name never parses as a daily file).
+    const keptName = keptBackupName(parseDriveBackupName(latest.name));
+    if (!c.files.some((f) => f.name === keptName)) {
+      const r = await driveJson(DRIVE_API + "/" + encodeURIComponent(latest.id) + "/copy?fields=id,name", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: keptName, parents: [c.folderId] }),
+      });
+      if (!r || !r.id) throw driveErr("drive");
+    }
+  } catch (e) {
+    driveCheckBusy(false, DRIVE_PROBLEM_TEXT[driveErrKind(e)]);
+    if (!readDrive().refreshToken) closeDriveCheck(); // access removed meanwhile
+    return;
+  }
+  closeDriveCheck();
+  await driveFinishConnect();
+}
+// Cancel = do not connect: revoke and forget, nothing uploaded.
+async function driveCheckCancel() {
+  driveCheckBusy(true, "", "");
+  await driveRevokeAndClear();
+  closeDriveCheck();
+  driveSay("");
+}
+function closeDriveCheck() {
+  driveCheck = null;
+  closeOverlay($("#driveCheckModal"));
+}
+async function driveRevokeAndClear() {
+  const rt = readDrive().refreshToken;
+  if (rt) {
+    try { await driveApiPost("/api/drive/revoke", { refreshToken: rt }); } catch {}
+  }
+  clearDrive(); // regardless of the revoke result
+}
+
+/* ---- Restore from Drive (spec §5.6) ---- */
+let driveRestoreRows = [];
+let driveRestoreSeq = 0;
+// Daily files and "-kept" copies, newest date first (a day's file before its kept copy).
+function driveBackupRows(files) {
+  const rows = [];
+  files.forEach((f) => {
+    let day = parseDriveBackupName(f.name);
+    let kept = false;
+    if (!day && /-kept\.json$/.test(f.name)) {
+      day = parseDriveBackupName(f.name.replace(/-kept\.json$/, ".json"));
+      kept = !!day;
+    }
+    if (day) rows.push({ id: f.id, day, kept, size: Number(f.size) });
+  });
+  rows.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.kept - b.kept));
+  return rows;
+}
+function driveRestoreSay(text, kind) {
+  const m = $("#driveRestoreMsg");
+  if (!m) return;
+  m.style.color = kind === "mute" ? "var(--muted)" : "";
+  m.textContent = text || "";
+}
+async function openDriveRestore() {
+  const m = $("#driveRestoreModal");
+  const list = $("#driveRestoreList");
+  if (!m || !list) return;
+  const seq = ++driveRestoreSeq;
+  driveRestoreRows = [];
+  list.innerHTML = '<div class="muted drv-empty">Loading your backups…</div>';
+  driveRestoreSay("");
+  m.classList.remove("hidden");
+  document.body.classList.add("modal-open");
+  try {
+    const folderId = await driveFolder(false);
+    const files = folderId ? await driveListFolder(folderId) : [];
+    if (seq !== driveRestoreSeq) return;
+    driveRestoreRows = driveBackupRows(files);
+    let latestShown = false;
+    list.innerHTML = driveRestoreRows.length
+      ? driveRestoreRows.map((r, i) => {
+        let tag = "";
+        if (r.kept) tag = '<i class="drv-tag">KEPT COPY</i>';
+        else if (!latestShown) { latestShown = true; tag = '<i class="drv-tag">LATEST</i>'; }
+        return `<button type="button" class="drv-pick" data-i="${i}"><b>${escapeHtml(driveDayLabel(r.day))}${tag}</b>` +
+          `<span>${Number.isFinite(r.size) ? escapeHtml(humanSize(r.size)) : ""}</span></button>`;
+      }).join("") + `<div class="muted drv-more">Daily backups are kept for ${DRIVE_KEEP} days.</div>`
+      : '<div class="muted drv-empty">No backups in your Google Drive yet.</div>';
+    list.scrollTop = 0;
+  } catch (e) {
+    if (seq !== driveRestoreSeq) return;
+    list.innerHTML = "";
+    driveRestoreSay(DRIVE_PROBLEM_TEXT[driveErrKind(e)]);
+  }
+}
+function closeDriveRestore() {
+  driveRestoreSeq++;
+  closeOverlay($("#driveRestoreModal"));
+}
+async function driveRestorePick(i) {
+  const row = driveRestoreRows[i];
+  if (!row || !confirm(RESTORE_CONFIRM)) return;
+  const btns = $$("#driveRestoreList .drv-pick");
+  btns.forEach((b) => (b.disabled = true));
+  driveRestoreSay("Downloading the backup…", "mute");
+  try {
+    applyBackupData(await driveDownload(row.id), $("#driveRestoreMsg"));
+  } catch (e) {
+    btns.forEach((b) => (b.disabled = false));
+    driveRestoreSay(e && e.kind ? DRIVE_PROBLEM_TEXT[driveErrKind(e)] : "Restore failed: " + (e && e.message));
+  }
+}
+
+/* ---- Rollout gate (spec §5.9) ---- */
+async function driveRefreshConfig() {
+  try {
+    const res = await fetch("/api/drive/config", { cache: "no-store" });
+    if (!res.ok) return;
+    const c = await res.json();
+    if (!c || typeof c !== "object") return;
+    const cfg = { configured: c.configured === true, public: c.public === true };
+    const old = readDrive().config;
+    if (!old || old.configured !== cfg.configured || old.public !== cfg.public) writeDrive({ config: cfg });
+  } catch {} // offline / no server: keep the last answer
+}
+
+/* ---- Settings section (spec §5.7) ---- */
+// "hidden" | "unconfigured" | "off" (Not connected) | "connecting" | "connected" | "revoked"
+function driveMode(d) {
+  if (!driveHelpersOk()) return "hidden";
+  if (d.refreshToken) return "connected"; // a connection always shows, gate or not
+  if (d.pending) return "connecting"; // also a Reconnect after access was removed
+  if (typeof d.email === "string" && d.lastError && d.lastError.kind === "revoked") return "revoked";
+  const cfg = d.config;
+  if (!cfg || !(cfg.public || driveUnlocked())) return "hidden"; // never had an answer → hidden
+  return cfg.configured ? "off" : "unconfigured";
+}
+function driveStoreEmpty() {
+  try { return isStoreEmpty(JSON.parse(localStorage.getItem(STORE_KEY) || "null")); }
+  catch { return true; }
+}
+function driveStatus(d) {
+  if (driveRunning) return ["mute", "Backing up…"];
+  if (driveChecking) return ["mute", "Checking your Google Drive…"];
+  if (d.lastError && DRIVE_ERR_TEXT[d.lastError.kind]) return ["err", DRIVE_ERR_TEXT[d.lastError.kind]];
+  if (d.checkPending) return ["mute", "Choose what to do with the backups in your Drive."];
+  if (d.lastSuccessAt)
+    return ["ok", "✓ Backed up " + relativeBackupTime(d.lastSuccessAt, Date.now(), (dt) => formatDate(ymd(dt)))];
+  if (driveStoreEmpty()) return ["mute", "Nothing to back up yet"];
+  return ["mute", "Not backed up yet"];
+}
+function renderDriveSection() {
+  const sec = $("#driveSection");
+  const body = $("#driveBody");
+  if (!sec || !body) return;
+  const d = readDrive();
+  const mode = driveMode(d);
+  const show = mode !== "hidden";
+  sec.classList.toggle("hidden", !show);
+  const oldIntro = $("#backupIntro");
+  const newIntro = $("#driveIntro");
+  if (oldIntro && newIntro) {
+    oldIntro.classList.toggle("hidden", show);
+    newIntro.classList.toggle("hidden", !show);
+  }
+  if (!show) { body.innerHTML = ""; return; }
+  const head = (sub) =>
+    `<div class="drv-head"><div class="drv-logo">${DRIVE_LOGO}</div><div class="drv-hd">` +
+    `<div class="drv-title">Google Drive</div><div class="drv-acct">${sub}</div></div></div>`;
+  const status = (cls, text) => `<div class="drv-status ${cls}">${escapeHtml(text)}</div>`;
+  const pitch = "Back up automatically to your own Google Drive.";
+  let html = "";
+  if (mode === "unconfigured") {
+    html = head(escapeHtml("Drive backup isn't set up on this site yet."));
+  } else if (mode === "off") {
+    html = head(pitch) + (d.connectNote ? status("err", String(d.connectNote)) : "") +
+      '<button type="button" class="btn-primary" id="driveConnectBtn">Connect Google Drive</button>';
+  } else if (mode === "connecting") {
+    html = head(pitch) + status("mute", "Finishing connection…") +
+      '<button type="button" class="btn-primary" id="driveFinishBtn">Finish connecting</button>';
+  } else if (mode === "revoked") {
+    html = head(escapeHtml(d.email || "Not connected")) +
+      status("err", d.connectNote ? String(d.connectNote) : DRIVE_ERR_TEXT.revoked) +
+      '<button type="button" class="btn-primary" id="driveConnectBtn">Reconnect</button>' +
+      '<button type="button" class="btn-secondary drv-wide" id="driveDisconnectBtn">Disconnect</button>';
+  } else {
+    const [cls, text] = driveStatus(d);
+    const busy = driveRunning || driveChecking;
+    html = head(escapeHtml(d.email || "Connected")) + status(cls, text) +
+      `<button type="button" class="btn-primary" id="driveBackupBtn"${busy ? " disabled" : ""}>${DRIVE_UP_ICON} Back up now</button>` +
+      '<div class="drv-row2"><button type="button" class="btn-secondary" id="driveRestoreBtn"' +
+      (d.checkPending || busy ? " disabled" : "") + '>Restore from Drive</button>' +
+      '<button type="button" class="btn-secondary" id="driveDisconnectBtn">Disconnect</button></div>';
+  }
+  body.innerHTML = html;
+}
+// Message line under the Drive part. kind: "err" (red) | "mute" | "ok".
+function driveSay(text, kind) {
+  const m = $("#driveMsg");
+  if (!m) return;
+  m.style.color = kind === "ok" ? "var(--in)" : kind === "mute" ? "var(--muted)" : "";
+  m.textContent = text || "";
+}
+async function driveBackupNow() {
+  const d = readDrive();
+  if (d.checkPending) { driveConnectCheck(); return; }
+  if (driveStoreEmpty()) { driveSay("Nothing to back up yet", "mute"); return; }
+  driveSay("");
+  await runDriveBackup({ trigger: "manual" });
+}
+async function driveDisconnect() {
+  if (!confirm("Disconnect Google Drive? Automatic backups stop on this device. Backups already in your Drive stay there.")) return;
+  driveSay("Disconnecting…", "mute");
+  await driveRevokeAndClear();
+  driveSay("Disconnected. Your backups stay in your Google Drive.", "ok");
+}
+$("#driveBody")?.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b || b.disabled) return;
+  if (b.id === "driveConnectBtn") driveConnect();
+  else if (b.id === "driveFinishBtn") driveClaim(true);
+  else if (b.id === "driveBackupBtn") driveBackupNow();
+  else if (b.id === "driveRestoreBtn") openDriveRestore();
+  else if (b.id === "driveDisconnectBtn") driveDisconnect();
+});
+$("#driveCheckRestore")?.addEventListener("click", driveCheckRestore);
+$("#driveCheckUpload")?.addEventListener("click", driveCheckUpload);
+$("#driveCheckCancel")?.addEventListener("click", driveCheckCancel);
+$("#driveRestoreClose")?.addEventListener("click", closeDriveRestore);
+$("#driveRestoreCancel")?.addEventListener("click", closeDriveRestore);
+$("#driveRestoreModal")?.addEventListener("click", (e) => {
+  if (e.target.id === "driveRestoreModal") closeDriveRestore();
+});
+$("#driveRestoreList")?.addEventListener("click", (e) => {
+  const b = e.target.closest(".drv-pick");
+  if (b && !b.disabled) driveRestorePick(Number(b.dataset.i));
+});
+
+// Claim / resume the connect check: at launch (boot), on visible, when
+// Settings opens. Nothing here uploads.
+function driveResume() {
+  if (!driveHelpersOk()) return;
+  const d = readDrive();
+  if (d.pending) driveClaim(false);
+  else if (d.refreshToken && d.checkPending && !driveCheckOpen()) driveConnectCheck();
+}
+function driveOnLaunch() {
+  renderDriveSection();
+  driveResume();
+}
+function driveOnSettingsOpen() {
+  driveSay("");
+  renderDriveSection();
+  if (!driveHelpersOk()) return;
+  driveRefreshConfig();
+  driveResume();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !driveHelpersOk()) return;
+  if (readDrive().pending) driveClaim(false);
+  renderDriveSection(); // relative times
+});
+
 $$("#catTypeSeg button").forEach((b) =>
   b.addEventListener("click", () => {
     catTypeTab = b.dataset.t;
@@ -5400,6 +6245,7 @@ function syncTopbarHeight() {
   if (bar && typeof ResizeObserver === "function")
     new ResizeObserver(syncTopbarHeight).observe(bar, { box: "border-box" });
   else window.addEventListener("resize", syncTopbarHeight);
+  driveOnLaunch(); // Google Drive: finish a connect / resume the connect check
 })();
 
 /* Register service worker; auto-apply updates so new versions show up. */
@@ -5429,6 +6275,40 @@ if ("serviceWorker" in navigator) {
 
 /* ---- Check for updates (same-origin PWA self-update) ---- */
 $("#appVer").textContent = "MuniTrakr " + APP_VERSION;
+// Rollout gate (spec §5.9): 5 taps on the version line within 3 s unlock the
+// Google Drive part on this device; 5 more lock it again (only while not
+// connected). The flag has its own key — never in fin_store or a backup.
+let appVerTaps = [];
+$("#appVer").addEventListener("click", () => {
+  const now = Date.now();
+  appVerTaps = appVerTaps.filter((t) => now - t <= 3000);
+  appVerTaps.push(now);
+  if (appVerTaps.length < 5) return;
+  appVerTaps = [];
+  if (!driveHelpersOk()) return;
+  const m = $("#updateMsg");
+  try {
+    if (driveUnlocked()) {
+      const mode = driveMode(readDrive());
+      if (mode === "connected" || mode === "connecting" || mode === "revoked") {
+        m.style.color = "";
+        m.textContent = "Disconnect Google Drive first to lock it again.";
+        return;
+      }
+      localStorage.removeItem(DRIVE_UNLOCK_KEY);
+      m.style.color = "var(--muted)";
+      m.textContent = "Google Drive backup locked on this device.";
+    } else {
+      localStorage.setItem(DRIVE_UNLOCK_KEY, JSON.stringify({ driveUnlocked: true }));
+      m.style.color = "var(--in)";
+      m.textContent = "Google Drive backup unlocked on this device.";
+    }
+  } catch {
+    return;
+  }
+  renderDriveSection();
+  driveRefreshConfig();
+});
 $("#checkUpdateBtn").addEventListener("click", async () => {
   const m = $("#updateMsg");
   m.style.color = "";

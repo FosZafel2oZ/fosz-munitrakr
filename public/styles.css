@@ -1606,6 +1606,57 @@ body.theme-yoimiya .chart-pct{color:var(--accent-2)}
 .floodgate-actions { display: flex; gap: 10px; }
 .floodgate-actions button { flex: 1; }
 
+/* ---- Google Drive backup (Settings → Backup & Restore, spec §5.7) ---- */
+.drv-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.drv-logo{width:30px;height:30px;border-radius:9px;background:#fff;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center}
+.drv-logo svg{width:18px;height:18px}
+.drv-hd{min-width:0}
+.drv-title{font-weight:700;font-size:15px}
+.drv-acct{color:var(--muted);font-size:13px;margin-top:1px;overflow-wrap:anywhere}
+.drv-status{font-size:13px;font-weight:600;margin:10px 0 2px}
+.drv-status.ok{color:var(--in)}
+.drv-status.err{color:var(--out)}
+.drv-status.mute{color:var(--muted)}
+#driveBody .btn-primary{margin-top:12px}
+#driveBody .btn-primary:disabled{opacity:.75;cursor:default;transform:none}
+.drv-row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+.drv-row2 .btn-secondary,.drv-wide{width:100%}
+.drv-wide{margin-top:10px}
+.drv-row2 .btn-secondary:disabled{opacity:.5;cursor:default}
+#driveMsg{margin:8px 0 0}
+/* "Backup file" sub-heading over the two file buttons; a divider only when
+   the Google Drive part above it shows */
+.backup-subhead{font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.4px;
+  text-transform:uppercase;margin:0 0 10px}
+.drive-sec:not(.hidden) + .backup-subhead{margin-top:10px;padding-top:18px;border-top:1px solid var(--line)}
+#appVer{touch-action:manipulation;-webkit-user-select:none;user-select:none}
+/* connect check (#driveCheckModal) + Restore from Drive (#driveRestoreModal) */
+.drv-actions{display:flex;flex-direction:column;gap:10px}
+.drv-actions .btn-secondary{width:100%}
+.drv-actions button:disabled{opacity:.6;cursor:default}
+#driveCheckMsg:empty{display:none}
+#driveRestoreModal .modal{display:flex;flex-direction:column;overflow:hidden;max-height:82dvh}
+#driveRestoreModal .modal-head{flex-shrink:0;margin-bottom:6px}
+.drv-pick-hint,.drv-cancel,#driveRestoreMsg{flex-shrink:0}
+.drv-pick-hint{margin-bottom:8px}
+.drv-list{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;touch-action:pan-y}
+.drv-pick{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;
+  padding:12px 2px;border:0;border-top:1px solid var(--line);background:none;
+  color:var(--text);font:inherit;font-size:14px;text-align:left;cursor:pointer;
+  -webkit-tap-highlight-color:transparent}
+.drv-pick:first-child{border-top:0}
+.drv-pick:active{background:var(--accent-soft)}
+.drv-pick:disabled{opacity:.5;cursor:default}
+.drv-pick b{font-weight:600;min-width:0}
+.drv-pick > span{color:var(--muted);font-size:12px;white-space:nowrap}
+.drv-tag{font-style:normal;color:var(--muted);font-size:11px;font-weight:700;margin-left:6px;letter-spacing:.3px}
+.drv-more{font-size:12px;margin-top:8px}
+.drv-empty{padding:12px 2px}
+#driveRestoreMsg{margin:10px 0 0}
+.drv-cancel{width:100%;margin-top:8px}
+
 /* Range-picker dropdown — keep it close to fully opaque so records under it
    don't bleed through (the glassy treatment used for other floating panels
    looks washed out here because the menu sits directly over the records list). */

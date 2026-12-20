@@ -491,12 +491,24 @@
       </div>
     </div>
 
-    <div class="settings-block" data-mode="any">
+    <div class="settings-block" id="backupBlock" data-mode="any">
       <div class="block-title">Backup &amp; Restore</div>
-      <div class="muted" style="margin-bottom:14px">
+      <div class="muted" id="backupIntro" style="margin-bottom:14px">
         All your data is stored only on this device. Back it up regularly —
         clearing your browser or losing the device will erase it.
       </div>
+      <!-- Google Drive part (renderDriveSection in app.js). Hidden until the
+           rollout gate opens or this device is connected; with a stale cached
+           app.js it simply stays hidden. -->
+      <div class="muted hidden" id="driveIntro" style="margin-bottom:14px">
+        Your data lives on this device. Connect Google Drive to back it up
+        automatically, or save a backup file by hand.
+      </div>
+      <div id="driveSection" class="drive-sec hidden">
+        <div id="driveBody"></div>
+        <div id="driveMsg" class="form-error" role="status"></div>
+      </div>
+      <div class="backup-subhead">Backup file</div>
       <div class="backup-actions">
         <button class="btn-primary" id="shareBackupBtn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
@@ -1003,6 +1015,41 @@
       <button type="button" class="btn-secondary" id="convertNotNow">Not now</button>
       <button type="button" class="btn-primary" id="convertGo">Convert</button>
     </div>
+  </div>
+</div>
+
+<!-- Google Drive connect check (openDriveCheck): Drive already has backups →
+     Restore from Drive / Upload from this phone / Cancel. No ✕ and no backdrop
+     close: one of the three must be chosen (spec §5.5). -->
+<div id="driveCheckModal" class="modal-overlay hidden">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="driveCheckTitle">
+    <div class="modal-head">
+      <h3 id="driveCheckTitle">Restore your backup?</h3>
+    </div>
+    <p id="driveCheckBody" class="floodgate-body"></p>
+    <div id="driveCheckMsg" class="form-error" role="status"></div>
+    <div class="drv-actions">
+      <button type="button" class="btn-primary" id="driveCheckRestore">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        Restore from Drive
+      </button>
+      <button type="button" class="btn-secondary" id="driveCheckUpload">Upload from this phone</button>
+      <button type="button" class="btn-secondary" id="driveCheckCancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Restore from Google Drive (openDriveRestore): the folder's backups, newest first -->
+<div id="driveRestoreModal" class="modal-overlay hidden">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="driveRestoreTitle">
+    <div class="modal-head">
+      <h3 id="driveRestoreTitle">Restore from Google Drive</h3>
+      <button type="button" class="ghost-btn" id="driveRestoreClose" aria-label="Close">✕</button>
+    </div>
+    <div class="muted drv-pick-hint">Pick a day. This replaces all data on this phone.</div>
+    <div id="driveRestoreList" class="drv-list"></div>
+    <div id="driveRestoreMsg" class="form-error" role="status"></div>
+    <button type="button" class="btn-secondary drv-cancel" id="driveRestoreCancel">Cancel</button>
   </div>
 </div>
 
