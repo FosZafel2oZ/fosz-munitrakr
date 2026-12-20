@@ -150,6 +150,12 @@ function stest(name, fn) {
 }
 
 const isNoStore = (res) => assert.equal(res.headers.get("Cache-Control"), "no-store");
+// The HTML pages keep their strict headers.
+function pageHeaders(res) {
+  isNoStore(res);
+  assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
+  assert.match(res.headers.get("Content-Security-Policy"), /^default-src 'none'; /);
+}
 
 // ---- config ----------------------------------------------------------------
 
@@ -157,18 +163,25 @@ stest("config: configured + public when everything is set", async (m) => {
   const res = await m.config.onRequestGet({ request: get("/api/drive/config"), env: fakeEnv({ DRIVE_BACKUP_PUBLIC: "on" }) });
   assert.equal(res.status, 200);
   isNoStore(res);
-  assert.deepEqual(await res.json(), { configured: true, public: true });
+  assert.deepEqual(await res.json(), { configured: true, public: true, binding: false });
+});
+
+stest("config: binding reflects DRIVE_REQUIRE_BINDING === \"on\" exactly", async (m) => {
+  const on = await m.config.onRequestGet({ request: get("/api/drive/config"), env: fakeEnv({ DRIVE_REQUIRE_BINDING: "on" }) });
+  assert.deepEqual(await on.json(), { configured: true, public: false, binding: true });
+  const caps = await m.config.onRequestGet({ request: get("/api/drive/config"), env: fakeEnv({ DRIVE_REQUIRE_BINDING: "ON" }) });
+  assert.equal((await caps.json()).binding, false);
 });
 
 stest("config: not configured / not public when values are missing", async (m) => {
   for (const missing of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "DRIVE_REDIRECT_URI", "DRIVE_HANDOFF"]) {
     const res = await m.config.onRequestGet({ request: get("/api/drive/config"), env: fakeEnv({ [missing]: undefined }) });
-    assert.deepEqual(await res.json(), { configured: false, public: false }, missing);
+    assert.deepEqual(await res.json(), { configured: false, public: false, binding: false }, missing);
   }
   const off = await m.config.onRequestGet({ request: get("/api/drive/config"), env: fakeEnv({ DRIVE_BACKUP_PUBLIC: "On" }) });
-  assert.deepEqual(await off.json(), { configured: true, public: false });
+  assert.deepEqual(await off.json(), { configured: true, public: false, binding: false });
   const empty = await m.config.onRequestGet({ request: get("/api/drive/config"), env: {} });
-  assert.deepEqual(await empty.json(), { configured: false, public: false });
+  assert.deepEqual(await empty.json(), { configured: false, public: false, binding: false });
 });
 
 // ---- start -----------------------------------------------------------------
@@ -215,14 +228,19 @@ stest("start: bad state / challenge → 400 plain text", async (m) => {
   }
 });
 
-stest("start: unconfigured → 503 page", async (m) => {
+stest("start: unconfigured → 503 page with a link back to the app", async (m) => {
   const res = await m.start.onRequestGet({
     request: startReq(`/api/drive/start?state=${STATE}&challenge=${CHALLENGE}`),
     env: fakeEnv({ GOOGLE_CLIENT_SECRET: "" }),
   });
   assert.equal(res.status, 503);
   assert.match(res.headers.get("Content-Type"), /^text\/html/);
-  assert.match(await res.text(), /isn't set up on this site yet/);
+  assert.equal(res.headers.get("Set-Cookie"), null);
+  pageHeaders(res);
+  const html = await res.text();
+  assert.match(html, /isn't set up on this site yet/);
+  assert.match(html, /<a class="btn" href="\/">Back to MuniTrakr<\/a>/);
+  assertSelfContained(html);
 });
 
 stest("start: only navigations from the app itself are accepted (anti-phishing)", async (m) => {
@@ -250,7 +268,11 @@ stest("start: only navigations from the app itself are accepted (anti-phishing)"
     if (status === 403) {
       assert.equal(res.headers.get("Location"), null, label);
       assert.match(res.headers.get("Content-Type"), /^text\/html/);
-      assert.match(await res.text(), /Start connecting from MuniTrakr → Settings → Backup &amp; Restore\./);
+      assert.equal(res.headers.get("Set-Cookie"), null, label);
+      pageHeaders(res);
+      const html = await res.text();
+      assert.match(html, /Start connecting from MuniTrakr → Settings → Backup &amp; Restore\./);
+      assert.match(html, /<a class="btn" href="\/">Back to MuniTrakr<\/a>/);
     } else {
       assert.match(res.headers.get("Location"), /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
     }
@@ -324,6 +346,9 @@ stest("callback: missing / bad state or no code+error → error page, nothing st
     assert.match(html, /Not connected/);
     assert.ok(!html.includes("<b>\">"));
     assert.equal(env.DRIVE_HANDOFF.puts.length, 0, qs);
+    assertBackLinks(html, qs);
+    pageHeaders(res);
+    assertClearsCookie(res, qs);
   }
 });
 
@@ -334,6 +359,144 @@ stest("callback: unconfigured → 503 page; KV failure → 500 page", async (m) 
   env.DRIVE_HANDOFF.put = async () => { throw new Error("kv down"); };
   const res2 = await m.callback.onRequestGet({ request: get(`/api/drive/callback?state=${STATE}&code=abc`), env });
   assert.equal(res2.status, 500);
+  for (const r of [res, res2]) {
+    pageHeaders(r);
+    assertClearsCookie(r, String(r.status));
+    assertBackLinks(await r.text(), String(r.status));
+  }
+});
+
+// ---- binding cookie (spec §5.2 step 2b) -----------------------------------
+
+const BIND = "__Host-mt_drive_bind";
+function hmac(secret, msg) {
+  return require("crypto").createHmac("sha256", secret).update(msg).digest("base64")
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+// Inside the home-screen app a Back link; elsewhere "tap Done" (script decides).
+function assertBackLinks(html, label) {
+  assert.match(html, /<div id="inApp" class="hidden"><a class="btn" href="\/">Back to MuniTrakr<\/a><\/div>/, label);
+  assert.match(html, /<div id="elsewhere"><p>Tap <b>Done<\/b> \(top left\) to return to MuniTrakr\.<\/p><\/div>/, label);
+  assert.match(html, /navigator\.standalone === true/, label);
+  assert.match(html, /display-mode: standalone/, label);
+}
+function assertClearsCookie(res, label) {
+  assert.deepEqual(res.headers.getSetCookie(), [BIND + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"], label);
+}
+// What /start set, as the browser would send it back.
+async function startCookie(m, env, state = STATE) {
+  const res = await m.start.onRequestGet({ request: startReq(`/api/drive/start?state=${state}&challenge=${CHALLENGE}`), env });
+  assert.equal(res.status, 302);
+  const sc = res.headers.getSetCookie();
+  assert.equal(sc.length, 1);
+  return sc[0].split(";")[0]; // "name=value"
+}
+const cbReq = (qs, cookie) => get("/api/drive/callback" + qs, cookie ? { Cookie: cookie } : {});
+
+stest("start: 302 sets the binding cookie <state>.<HMAC(secret, state)> with every attribute", async (m) => {
+  const env = fakeEnv();
+  const res = await m.start.onRequestGet({ request: startReq(`/api/drive/start?state=${STATE}&challenge=${CHALLENGE}`), env });
+  assert.equal(res.status, 302);
+  const sc = res.headers.getSetCookie();
+  assert.deepEqual(sc, [`${BIND}=${STATE}.${hmac("sec-XYZ", STATE)}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`]);
+  assert.ok(!sc[0].includes("sec-XYZ"), "secret not in the cookie");
+  assert.ok(!/Domain=/i.test(sc[0]), "__Host- cookies have no Domain");
+  // a different state → a different signature
+  const env2 = fakeEnv();
+  const other = STATE.slice(0, -1) + "X";
+  const c2 = await startCookie(m, env2, other);
+  assert.equal(c2, `${BIND}=${other}.${hmac("sec-XYZ", other)}`);
+});
+
+stest("callback: bound (cookie from /start, same state, HMAC ok) → code stored, \"Linked to this phone ✓\", cookie cleared", async (m) => {
+  for (const req of ["off", "on", undefined]) {
+    const env = fakeEnv({ DRIVE_REQUIRE_BINDING: req });
+    const cookie = await startCookie(m, env);
+    const res = await m.callback.onRequestGet({ request: cbReq(`?state=${STATE}&code=4%2Fgood`, "other=1; " + cookie + "; x=y"), env });
+    assert.equal(res.status, 200, String(req));
+    assert.deepEqual(JSON.parse(env.DRIVE_HANDOFF.raw(STATE)), { code: "4/good" }, String(req));
+    const html = await res.text();
+    assert.match(html, /✓ Google Drive connected/);
+    assert.match(html, /<p class="bind">Linked to this phone ✓<\/p>/);
+    assert.ok(!html.includes("Not linked"));
+    assertBackLinks(html, String(req));
+    assertClearsCookie(res, String(req));
+    pageHeaders(res);
+  }
+});
+
+function unboundCookies(m) {
+  const sig = hmac("sec-XYZ", STATE);
+  const otherState = STATE.slice(0, -1) + "X";
+  const flip = (c) => (c === "A" ? "B" : "A");
+  return [
+    ["no cookie", null],
+    ["other cookies only", "a=1; b=2"],
+    ["wrong state", `${BIND}=${otherState}.${hmac("sec-XYZ", otherState)}`],
+    ["bad HMAC (tampered)", `${BIND}=${STATE}.${flip(sig[0]) + sig.slice(1)}`],
+    ["bad HMAC (other secret)", `${BIND}=${STATE}.${hmac("not-the-secret", STATE)}`],
+    ["signature too short", `${BIND}=${STATE}.${sig.slice(1)}`],
+    ["junk signature", `${BIND}=${STATE}.${"%".repeat(43)}`],
+    ["no dot", `${BIND}=${STATE}${sig}`],
+    ["empty", `${BIND}=`],
+    ["state only", `${BIND}=${STATE}.`],
+  ];
+}
+
+stest("callback: unbound (no cookie / wrong state / bad HMAC), binding not required → code stored anyway, \"Not linked to this phone ✗\"", async (m) => {
+  for (const req of [undefined, "off", "On"]) {
+    for (const [label, cookie] of unboundCookies(m)) {
+      const env = fakeEnv({ DRIVE_REQUIRE_BINDING: req });
+      const res = await m.callback.onRequestGet({ request: cbReq(`?state=${STATE}&code=4%2Fc`, cookie), env });
+      assert.equal(res.status, 200, label);
+      assert.deepEqual(JSON.parse(env.DRIVE_HANDOFF.raw(STATE)), { code: "4/c" }, label);
+      const html = await res.text();
+      assert.match(html, /✓ Google Drive connected/, label);
+      assert.match(html, /<p class="bind">Not linked to this phone ✗<\/p>/, label);
+      assert.ok(!html.includes("Linked to this phone ✓"), label);
+      assertClearsCookie(res, label);
+    }
+  }
+});
+
+stest("callback: unbound + DRIVE_REQUIRE_BINDING on → { error: \"not_linked\" } stored (not the code); claim denied with the restart reason", async (m) => {
+  for (const [label, cookie] of unboundCookies(m)) {
+    const env = fakeEnv({ DRIVE_REQUIRE_BINDING: "on" });
+    const res = await m.callback.onRequestGet({ request: cbReq(`?state=${STATE}&code=4%2FSECRETCODE`, cookie), env });
+    assert.equal(res.status, 200, label);
+    const raw = env.DRIVE_HANDOFF.raw(STATE);
+    assert.deepEqual(JSON.parse(raw), { error: "not_linked" }, label);
+    assert.ok(!raw.includes("SECRETCODE"), label);
+    assert.deepEqual(env.DRIVE_HANDOFF.puts[0].opts, { expirationTtl: 600 });
+    const html = await res.text();
+    assert.match(html, /<h1 class="bad">Not connected: Start connecting again from MuniTrakr on this phone<\/h1>/, label);
+    assert.match(html, /<p class="bind">Not linked to this phone ✗<\/p>/, label);
+    assert.ok(!html.includes("Google Drive connected"), label);
+    assert.ok(!html.includes("SECRETCODE"), label);
+    assertBackLinks(html, label);
+    assertClearsCookie(res, label);
+
+    const calls = fakeFetch(() => { throw new Error("should not be called"); });
+    const cl = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env });
+    assert.deepEqual(await cl.json(), { status: "denied", reason: "Start connecting again from MuniTrakr on this phone" }, label);
+    assert.equal(calls.length, 0, label);
+    assert.equal(env.DRIVE_HANDOFF.has(STATE), false, label);
+  }
+});
+
+stest("callback: a cancelled sign-in keeps its own error whether bound or not", async (m) => {
+  const env = fakeEnv({ DRIVE_REQUIRE_BINDING: "on" });
+  const res = await m.callback.onRequestGet({ request: cbReq(`?state=${STATE}&error=access_denied`, null), env });
+  assert.deepEqual(JSON.parse(env.DRIVE_HANDOFF.raw(STATE)), { error: "access_denied" });
+  const html = await res.text();
+  assert.match(html, /Not connected: You cancelled the Google sign-in/);
+  assert.match(html, /Not linked to this phone ✗/);
+
+  const env2 = fakeEnv({ DRIVE_REQUIRE_BINDING: "on" });
+  const cookie = await startCookie(m, env2);
+  const res2 = await m.callback.onRequestGet({ request: cbReq(`?state=${STATE}&error=access_denied`, cookie), env: env2 });
+  assert.deepEqual(JSON.parse(env2.DRIVE_HANDOFF.raw(STATE)), { error: "access_denied" });
+  assert.match(await res2.text(), /Linked to this phone ✓/);
 });
 
 // ---- claim -----------------------------------------------------------------

@@ -1,26 +1,33 @@
 /* GET /api/drive/start?state=&challenge= → 302 to Google's consent screen
-   (authorization-code flow with PKCE, spec §5.2 step 2). */
+   (authorization-code flow with PKCE, spec §5.2 step 2) with the binding
+   cookie that ties the sign-in to this browser (step 2b). */
 import {
   GOOGLE_AUTH_URL, SCOPES, isConfigured, validState, validChallenge,
-  fromApp, escapeHtml, text, htmlPage,
+  fromApp, bindCookie, escapeHtml, text, htmlPage,
 } from "../../../lib/drive-server.js";
 
 const START_FROM_APP = "Start connecting from MuniTrakr → Settings → Backup & Restore.";
+// These pages are reached from inside the app (a same-origin navigation), so
+// a plain link back is right here (unlike the callback's pages).
+const BACK_LINK = '<a class="btn" href="/">Back to MuniTrakr</a>';
 
 export async function onRequestGet({ request, env }) {
   if (!isConfigured(env)) {
     return htmlPage(
       "MuniTrakr",
       `<h1 class="bad">Drive backup isn't set up on this site yet.</h1>
-<p>Go back to MuniTrakr. Your data is safe on your device.</p>`,
+<p>Your data is safe on your device.</p>
+${BACK_LINK}`,
       503
     );
   }
-  // Anti-phishing: only the app itself may start a connect (spec §5.2 step 2).
+  // Same-origin check: stops only a start link handed to a victim; the
+  // binding cookie below is the real anti-phishing defence (spec §5.2 2b).
   if (!fromApp(request)) {
     return htmlPage(
       "MuniTrakr",
-      `<h1 class="bad">${escapeHtml(START_FROM_APP)}</h1>`,
+      `<h1 class="bad">${escapeHtml(START_FROM_APP)}</h1>
+${BACK_LINK}`,
       403
     );
   }
@@ -48,6 +55,7 @@ export async function onRequestGet({ request, env }) {
       Location: GOOGLE_AUTH_URL + "?" + params.toString(),
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
+      "Set-Cookie": await bindCookie(state, env.GOOGLE_CLIENT_SECRET),
     },
   });
 }
