@@ -745,18 +745,23 @@ function loadStore() {
   });
 
   if (migratedTimestamps || healedIds) {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch {}
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(store));
+      driveStoreWritten();
+    } catch {}
   }
 }
 // Returns true when the write landed, false when storage refused it (e.g.
 // full). Most callers ignore the result; runConversion reports it.
+// Every fin_store write tells the Drive scheduler (changes waiting + 10 s).
 function saveStore() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
-    return true;
   } catch {
     return false;
   }
+  driveStoreWritten();
+  return true;
 }
 
 function setMode(next) {
@@ -2477,11 +2482,12 @@ const GEAR_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>';
 const BACK_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
+// Settings, Summary and the category Edit page: the gear is a back arrow and
+// the other floating buttons (chart, cloud) are hidden.
+const onBackPage = () =>
+  currentView === "settings" || currentView === "summary" || currentView === "catedit";
 function updateSettingsBtn() {
-  const inSettings = currentView === "settings";
-  const inSummary = currentView === "summary";
-  const inCatEdit = currentView === "catedit";
-  const back = inSettings || inSummary || inCatEdit;
+  const back = onBackPage();
   const btn = $("#settingsBtn");
   $("#settingsIco").innerHTML = back ? BACK_SVG : GEAR_SVG;
   btn.classList.toggle("is-back", back);
@@ -2492,7 +2498,8 @@ function updateSettingsBtn() {
   // Summary (chart) button: MuniTrakr only, never on Settings (or its category
   // Edit page) nor on the Summary page itself (only the back arrow there).
   const sb = $("#summaryBtn");
-  if (sb) sb.classList.toggle("hidden", currentMode !== "finance" || inSettings || inCatEdit || inSummary);
+  if (sb) sb.classList.toggle("hidden", currentMode !== "finance" || back);
+  renderSyncBtn(); // cloud button: same pages, placed by the chart button
 }
 function updateDockTheme() {
   // accent (purple = Expenses, blue = Investments) applies app-wide
@@ -4954,6 +4961,7 @@ async function runDriveBackup({ trigger } = {}) {
   } else {
     writeDrive({ lastError: { at: Date.now(), kind: out.reason, message: DRIVE_ERR_TEXT[out.reason] } });
   }
+  driveRunEnded(driveDirtyGen !== gen); // the scheduler: run again if a change came in
   return out;
 }
 
@@ -5407,6 +5415,7 @@ function driveResume() {
 function driveOnLaunch() {
   renderDriveSection();
   driveResume();
+  driveAuto("launch"); // dirty, or the last success is over 24 h old
 }
 function driveOnSettingsOpen() {
   driveSay("");
@@ -5416,10 +5425,215 @@ function driveOnSettingsOpen() {
   driveResume();
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible" || !driveHelpersOk()) return;
+  if (!driveHelpersOk()) return;
+  if (document.visibilityState === "hidden") {
+    driveAuto("hidden"); // being left: upload now if dirty (best effort)
+    return;
+  }
+  if (document.visibilityState !== "visible") return;
   if (readDrive().pending) driveClaim(false);
   renderDriveSection(); // relative times
+  driveAuto("visible");
 });
+
+/* ---- Automatic backups (spec §5.5) ----
+   Triggers: a fin_store write (dirty + 10 s debounce) → "change";
+   visibilitychange hidden / pagehide → "hidden"; launch → "launch";
+   visibilitychange visible → "visible"; the online event → "change" (dirty
+   only). Every decision goes through shouldAutoBackup; one run at a time —
+   a trigger arriving during a run, or a change made during it, runs again
+   after it (once its 10 s are up). No other timers, no retry loops. */
+const DRIVE_DEBOUNCE_MS = 10000;
+let driveDebounce = 0; // the 10 s timer after a change (0 = none)
+let driveAgain = false; // a trigger came in while a run was going
+
+// The inputs shouldAutoBackup decides on.
+function driveAutoInput(trigger) {
+  const d = readDrive();
+  return {
+    connected: !!d.refreshToken,
+    online: navigator.onLine !== false,
+    empty: driveStoreEmpty(),
+    running: driveRunning,
+    checkPending: !!d.checkPending,
+    dirty: d.dirty === true,
+    lastSuccessAt: d.lastSuccessAt,
+    now: Date.now(),
+    trigger,
+  };
+}
+// One scheduler decision. Resolves runDriveBackup's result, or null when no
+// run started.
+function driveAuto(trigger) {
+  try {
+    if (!driveHelpersOk()) return Promise.resolve(null);
+    if (driveRunning) {
+      driveAgain = true;
+      return Promise.resolve(null);
+    }
+    if (!shouldAutoBackup(driveAutoInput(trigger))) return Promise.resolve(null);
+  } catch {
+    return Promise.resolve(null);
+  }
+  // This run takes every change so far: a pending debounce has nothing left to do.
+  clearTimeout(driveDebounce);
+  driveDebounce = 0;
+  return runDriveBackup({ trigger });
+}
+// Called by saveStore (and loadStore's migration write) after fin_store was
+// written: changes waiting (persisted), then a run 10 s after the last change.
+// Only while connected (a new connection sets its own dirty flag).
+function driveStoreWritten() {
+  try {
+    if (!driveHelpersOk() || !readDrive().refreshToken) return;
+    markDriveDirty();
+    clearTimeout(driveDebounce);
+    driveDebounce = setTimeout(() => {
+      driveDebounce = 0;
+      driveAuto("change");
+    }, DRIVE_DEBOUNCE_MS);
+  } catch {}
+}
+// Called by runDriveBackup when a run ends. changed: a fin_store write came
+// in during the run. Runs again now unless that change's 10 s are still
+// running (its timer then starts the run).
+function driveRunEnded(changed) {
+  const again = driveAgain || changed;
+  driveAgain = false;
+  if (again && !driveDebounce) Promise.resolve().then(() => driveAuto("change"));
+}
+window.addEventListener("pagehide", () => driveAuto("hidden"));
+window.addEventListener("online", () => {
+  renderSyncBtn();
+  driveAuto("change");
+});
+window.addEventListener("offline", () => renderSyncBtn());
+window.addEventListener("drivechange", () => renderSyncBtn());
+
+/* ---- Cloud button (spec §5.11): status + quick backup ---- */
+const SYNC_CLOUD = "M12 18H7a5 5 0 0 1-.7-9.95A6 6 0 0 1 17.7 9a4 4 0 0 1 3.1 2.6";
+// state → [symbol path, stroke width, aria-label]
+const SYNC_LOOK = {
+  ok: ["M14.6 17.4l2.3 2.3 4.6-4.8", "2.3", "Backed up"],
+  pending: ["M18 21.5v-7.5M15.1 16.8 18 13.9l2.9 2.9", "2.2", "Back up now"],
+  busy: ["M18 21.5v-7.5M15.1 16.8 18 13.9l2.9 2.9", "2.2", "Backing up"],
+  offline: ["M14.8 14.8l6 6M20.8 14.8l-6 6", "2.2", "Backup failed — no internet"],
+  problem: ["M18 13.8v4.4M18 21.2v.1", "2.4", "Backup problem"],
+};
+const SYNC_OFFLINE_TEXT = "No internet — will back up when you're online";
+let syncShownState = ""; // what the button shows now ("" = hidden)
+let syncCssOk = false; // styles.css knows #syncBtn (stale-cache guard)
+
+// "hidden" | "ok" | "pending" | "busy" | "offline" | "problem"
+function syncState(d) {
+  if (!driveHelpersOk()) return "hidden";
+  const err = d.lastError && d.lastError.kind;
+  return syncButtonState({
+    connected: !!d.refreshToken,
+    revoked: driveMode(d) === "revoked",
+    lastErrorKind: err || null,
+    running: driveRunning,
+    online: navigator.onLine !== false,
+    // changes waiting: dirty (also during the 10 s), or never backed up yet
+    dirty: d.dirty === true || (!d.lastSuccessAt && !driveStoreEmpty()),
+    checkPending: !!d.checkPending,
+  });
+}
+// Re-renders the cloud button: state, icon, label, place, and the topbar's
+// room for three buttons. Hidden on the chart button's pages (onBackPage).
+function renderSyncBtn() {
+  const btn = $("#syncBtn");
+  if (!btn) return; // older cached index.html
+  let st = "hidden";
+  try { st = syncState(readDrive()); } catch {}
+  // An older cached styles.css has no place for it (it would sit on the gear).
+  if (!syncCssOk) syncCssOk = getComputedStyle(btn).getPropertyValue("--sync-css").trim() === "1";
+  const show = st !== "hidden" && syncCssOk && !onBackPage();
+  btn.classList.toggle("hidden", !show);
+  btn.classList.toggle("sync-far", currentMode === "finance"); // left of the chart button
+  const sb = $("#summaryBtn");
+  const bar = document.querySelector(".topbar");
+  if (bar) bar.classList.toggle("three-btns", show && !!sb && !sb.classList.contains("hidden"));
+  if (!show) {
+    syncShownState = "";
+    syncBubbleHide();
+    return;
+  }
+  if (st === syncShownState) return; // unchanged: keep the pulse running smoothly
+  syncShownState = st;
+  Object.keys(SYNC_LOOK).forEach((k) => btn.classList.toggle("sync-" + k, k === st));
+  const [mark, w, label] = SYNC_LOOK[st];
+  btn.setAttribute("aria-label", label);
+  btn.innerHTML =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    `<path d="${SYNC_CLOUD}"/><path class="sync-mark" d="${mark}" stroke-width="${w}"/></svg>`;
+}
+
+// The bubble under the button: 3 s, or until a tap elsewhere.
+let syncBubbleTimer = 0;
+function syncBubbleHide() {
+  clearTimeout(syncBubbleTimer);
+  syncBubbleTimer = 0;
+  const b = $("#syncBubble");
+  if (b) b.classList.add("hidden");
+}
+function syncBubble(text, sub, err) {
+  const b = $("#syncBubble");
+  const btn = $("#syncBtn");
+  if (!b || !btn || btn.classList.contains("hidden")) return;
+  b.innerHTML = escapeHtml(text) + (sub ? `<span class="sync-bubble-sub">${escapeHtml(sub)}</span>` : "");
+  b.classList.toggle("err", !!err);
+  b.classList.remove("hidden");
+  // under the button, centred on it, kept inside the screen
+  const r = btn.getBoundingClientRect();
+  const w = b.offsetWidth;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const left = Math.max(12, Math.min(r.left + r.width / 2 - w / 2, vw - 12 - w));
+  b.style.top = Math.round(r.bottom + 8) + "px";
+  b.style.left = Math.round(left) + "px";
+  clearTimeout(syncBubbleTimer);
+  syncBubbleTimer = setTimeout(syncBubbleHide, 3000);
+}
+document.addEventListener("pointerdown", (e) => {
+  if (syncBubbleTimer && !(e.target.closest && e.target.closest("#syncBtn"))) syncBubbleHide();
+}, true);
+
+// Tap, per state: up to date → when; changes waiting / no internet / a
+// problem → back up now (the connect check → its dialog); access removed →
+// Settings, Backup & Restore open.
+async function syncTap() {
+  if (!driveHelpersOk()) return;
+  const d = readDrive();
+  const st = syncState(d);
+  if (st === "hidden") return;
+  if (driveRunning) { syncBubble("Backing up…"); return; }
+  if (st === "ok") {
+    syncBubble(driveStatus(d)[1], d.email || "");
+    return;
+  }
+  if (!d.refreshToken || (d.lastError && d.lastError.kind === "revoked")) {
+    syncBubbleHide();
+    if (currentView !== "settings") enterSettings();
+    const block = document.getElementById("backupBlock");
+    if (block) {
+      block.classList.remove("collapsed");
+      block.scrollIntoView({ block: "start" });
+    }
+    return;
+  }
+  if (navigator.onLine === false) { syncBubble(SYNC_OFFLINE_TEXT, "", true); return; }
+  if (d.checkPending) {
+    if (!driveCheckOpen()) driveConnectCheck(); // the dialog opens once Drive is listed
+    return;
+  }
+  if (driveStoreEmpty()) { syncBubble("Nothing to back up yet"); return; }
+  syncBubbleHide();
+  const out = await driveAuto("manual");
+  if (!out || out.ok) return;
+  if (out.reason === "offline") syncBubble(SYNC_OFFLINE_TEXT, "", true);
+  else if (DRIVE_ERR_TEXT[out.reason]) syncBubble(DRIVE_ERR_TEXT[out.reason], "", true);
+}
+$("#syncBtn")?.addEventListener("click", syncTap);
 
 $$("#catTypeSeg button").forEach((b) =>
   b.addEventListener("click", () => {

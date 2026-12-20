@@ -45,6 +45,10 @@
   <button id="summaryBtn" class="float-btn hidden" aria-label="Summary">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 20V12M10 20V6M15 20v-9M20 20V9"/></svg>
   </button>
+  <!-- Google Drive backup status (only while connected) — left of the chart
+       button in MuniTrakr, of the gear in DebtTrakr; the icon is set by app.js -->
+  <button id="syncBtn" class="float-btn hidden" type="button" aria-label="Back up now"></button>
+  <div id="syncBubble" class="sync-bubble hidden" role="status" aria-live="polite"></div>
 
   <!-- DASHBOARD VIEW (per active type) -->
   <main id="view-dashboard" class="view">
