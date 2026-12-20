@@ -4699,6 +4699,7 @@ let driveTokenReq = null; // the one token request in flight
 let driveClaiming = null; // the one claim request in flight
 let driveDirtyGen = 0; // bumped by markDriveDirty: a change during a run keeps `dirty`
 let driveCheck = null; // { files, folderId } the open connect-check dialog is about
+let driveExpiryTimer = 0; // re-renders when a pending connect times out (driveExpirePending)
 
 // The "state changed" hook: every fin_drive write and every run / check
 // start and end comes through here. Re-renders the Settings section and
@@ -4815,24 +4816,44 @@ async function driveTokenFetch() {
 }
 
 /* ---- Drive REST v3 (fetch + Bearer) ---- */
+const DRIVE_FETCH_MS = 20000; // one Drive call, its answer included
+const DRIVE_TRANSFER_MS = 90000; // an upload or a download of a whole backup
 // A Drive call with the access token; a 401 fetches a new token once and
-// retries. Resolves the Response (any status); rejects with a driveErr.
+// retries. The answer is read in full within opts.timeoutMs (default 20 s):
+// a request that stalls (e.g. after iOS suspended the page) is aborted, so a
+// run always ends. Resolves { ok, status, json(), text() } (any status);
+// rejects with a driveErr — a timeout is "offline" when the phone says it is
+// offline, else "drive"; any other network failure is "offline".
 async function driveFetch(url, opts, retried) {
-  const o = opts || {};
+  const o = Object.assign({}, opts);
+  const ms = o.timeoutMs || DRIVE_FETCH_MS;
+  delete o.timeoutMs;
   const token = await driveToken(false);
-  let res;
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  let timedOut = false;
+  const timer = ctl ? setTimeout(() => { timedOut = true; ctl.abort(); }, ms) : 0;
+  let res, body;
   try {
     res = await fetch(url, Object.assign({}, o, {
       headers: Object.assign({}, o.headers, { Authorization: "Bearer " + token }),
+      signal: ctl ? ctl.signal : undefined,
     }));
+    body = await res.text();
   } catch {
-    throw driveErr("offline");
+    throw driveErr(timedOut && navigator.onLine !== false ? "drive" : "offline");
+  } finally {
+    clearTimeout(timer);
   }
   if (res.status === 401 && !retried) {
     driveAccess = null;
-    return driveFetch(url, o, true);
+    return driveFetch(url, opts, true);
   }
-  return res;
+  return {
+    ok: res.ok,
+    status: res.status,
+    text: () => Promise.resolve(body),
+    json: () => Promise.resolve().then(() => JSON.parse(body)),
+  };
 }
 async function driveJson(url, opts) {
   const res = await driveFetch(url, opts);
@@ -4899,6 +4920,7 @@ async function driveUpload(folderId, name, content) {
   }
   if (id) {
     const res = await driveFetch(DRIVE_UPLOAD + "/" + encodeURIComponent(id) + "?uploadType=media&fields=id", {
+      timeoutMs: DRIVE_TRANSFER_MS,
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: content,
@@ -4917,6 +4939,7 @@ async function driveUpload(folderId, name, content) {
     "--" + b + "\r\nContent-Type: application/json\r\n\r\n" + content + "\r\n" +
     "--" + b + "--";
   const f = await driveJson(DRIVE_UPLOAD + "?uploadType=multipart&fields=id", {
+    timeoutMs: DRIVE_TRANSFER_MS,
     method: "POST",
     headers: { "Content-Type": "multipart/related; boundary=" + b },
     body,
@@ -4936,7 +4959,8 @@ async function driveRetention(folderId) {
 }
 // A backup file's content, parsed (SyntaxError when it isn't JSON).
 async function driveDownload(id) {
-  const res = await driveFetch(DRIVE_API + "/" + encodeURIComponent(id) + "?alt=media");
+  const res = await driveFetch(DRIVE_API + "/" + encodeURIComponent(id) + "?alt=media",
+    { timeoutMs: DRIVE_TRANSFER_MS });
   if (!res.ok) throw driveErr("drive", res.status);
   const text = await res.text();
   try {
@@ -4974,9 +4998,12 @@ async function runDriveBackup({ trigger } = {}) {
   if (!d.refreshToken) return { ok: false, reason: "not-connected" };
   if (d.checkPending) return { ok: false, reason: "check-pending" };
   if (driveRunning) return { ok: false, reason: "running" };
-  loadStore();
-  if (isStoreEmpty(store)) return { ok: false, reason: "empty" };
-  const content = JSON.stringify(store); // compact (spec §5.4)
+  // The saved store exactly as it is (saveStore writes compact JSON, spec
+  // §5.4). Never loadStore() here: that would swap the global `store` under
+  // code that is awaiting something (processRecurring / confirmPending wait
+  // for FX rates) and their rule updates would land in the old object.
+  const content = driveSavedStore();
+  if (content === null) return { ok: false, reason: "empty" };
   const gen = driveDirtyGen;
   const keep = d.keepBeforeNext === true; // a restore came before this run
   const keepGen = driveKeepGen;
@@ -5143,8 +5170,7 @@ async function driveConnectCheck() {
 }
 // The connection is finished: back up right away unless the phone is empty.
 async function driveFinishConnect() {
-  loadStore();
-  const empty = isStoreEmpty(store);
+  const empty = driveStoreEmpty();
   // One write: the check is done and, with data on the phone, "never backed
   // up yet" reads as changes waiting (dirty) — never a moment with neither.
   if (!empty) driveDirtyGen++;
@@ -5172,8 +5198,7 @@ function openDriveCheck(files, folderId) {
   if (!m) return;
   driveCheck = { files, folderId };
   const latest = latestBackup(files);
-  loadStore();
-  const empty = isStoreEmpty(store);
+  const empty = driveStoreEmpty();
   $("#driveCheckBody").innerHTML =
     "Your Google Drive has MuniTrakr backups (latest <strong>" +
     escapeHtml(driveDayLabel(parseDriveBackupName(latest.name))) + "</strong>)." +
@@ -5199,8 +5224,7 @@ async function driveCheckRestore() {
   const c = driveCheck;
   const latest = c && latestBackup(c.files);
   if (!latest) return;
-  loadStore();
-  if (!isStoreEmpty(store) && !confirm(RESTORE_CONFIRM)) return;
+  if (!driveStoreEmpty() && !confirm(RESTORE_CONFIRM)) return;
   driveCheckBusy(true, "Restoring…", "mute");
   try {
     const data = await driveDownload(latest.id);
@@ -5347,9 +5371,20 @@ function driveMode(d) {
   if (!cfg || !(cfg.public || driveUnlocked())) return "hidden"; // never had an answer → hidden
   return cfg.configured ? "off" : "unconfigured";
 }
+// The Drive code reads fin_store only through these two, on a local parse —
+// never loadStore(), never the global `store` (see runDriveBackup).
 function driveStoreEmpty() {
   try { return isStoreEmpty(JSON.parse(localStorage.getItem(STORE_KEY) || "null")); }
   catch { return true; }
+}
+// The saved fin_store text to upload, or null when it is empty / unreadable.
+function driveSavedStore() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    return raw && !isStoreEmpty(JSON.parse(raw)) ? raw : null;
+  } catch {
+    return null;
+  }
 }
 function driveStatus(d) {
   if (driveRunning) return ["mute", "Backing up…"];
@@ -5361,10 +5396,31 @@ function driveStatus(d) {
   if (driveStoreEmpty()) return ["mute", "Nothing to back up yet"];
   return ["mute", "Not backed up yet"];
 }
+// A connect older than 10 min has timed out even when nothing claims it
+// (Settings left open, no trigger): the Settings part and the cloud button
+// call this before rendering. While a connect is pending, one timer
+// re-renders when it runs out (and again 1 s later while a claim is still in
+// flight — a claim's own answer wins). True when it just expired the connect;
+// that write already re-rendered everything.
+function driveExpirePending(d) {
+  clearTimeout(driveExpiryTimer);
+  driveExpiryTimer = 0;
+  const p = d.pending;
+  if (!p || typeof p !== "object" || !driveHelpersOk()) return false;
+  const age = Date.now() - Number(p.startedAt);
+  if (age <= DRIVE_PENDING_MAX || driveClaiming) {
+    const wait = age <= DRIVE_PENDING_MAX ? DRIVE_PENDING_MAX - age + 50 : 1000;
+    driveExpiryTimer = setTimeout(() => { driveExpiryTimer = 0; driveChanged(); }, wait);
+    return false;
+  }
+  writeDrive({ pending: undefined, connectNote: "Connection timed out — try again" });
+  return true;
+}
 function renderDriveSection() {
   const sec = $("#driveSection");
   const body = $("#driveBody");
   if (!sec || !body) return;
+  if (driveExpirePending(readDrive())) return;
   const d = readDrive();
   const mode = driveMode(d);
   const show = mode !== "hidden";
@@ -5492,12 +5548,14 @@ let driveDebounce = 0; // the 10 s timer after a change (0 = none)
 let driveAgain = false; // a trigger came in while a run was going
 
 // The inputs shouldAutoBackup decides on.
+// fin_store is parsed only while connected (an unconnected device pays
+// nothing on hide / show / pagehide / online).
 function driveAutoInput(trigger) {
   const d = readDrive();
   return {
     connected: !!d.refreshToken,
     online: navigator.onLine !== false,
-    empty: driveStoreEmpty(),
+    empty: d.refreshToken ? driveStoreEmpty() : true,
     running: driveRunning,
     checkPending: !!d.checkPending,
     dirty: d.dirty === true,
@@ -5571,10 +5629,14 @@ let syncCssOk = false; // styles.css knows #syncBtn (stale-cache guard)
 // "hidden" | "ok" | "pending" | "busy" | "offline" | "problem"
 function syncState(d) {
   if (!driveHelpersOk()) return "hidden";
+  // Never connected (or disconnected): hidden, without reading fin_store —
+  // this runs on every view change.
+  const revoked = !d.refreshToken && driveMode(d) === "revoked";
+  if (!d.refreshToken && !revoked) return "hidden";
   const err = d.lastError && d.lastError.kind;
   return syncButtonState({
     connected: !!d.refreshToken,
-    revoked: driveMode(d) === "revoked",
+    revoked,
     lastErrorKind: err || null,
     running: driveRunning,
     online: navigator.onLine !== false,
@@ -5588,6 +5650,7 @@ function syncState(d) {
 function renderSyncBtn() {
   const btn = $("#syncBtn");
   if (!btn) return; // older cached index.html
+  try { if (driveExpirePending(readDrive())) return; } catch {}
   let st = "hidden";
   try { st = syncState(readDrive()); } catch {}
   // An older cached styles.css has no place for it (it would sit on the gear).
