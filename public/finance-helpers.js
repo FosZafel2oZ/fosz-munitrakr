@@ -934,6 +934,117 @@
     return s;
   }
 
+  /* ---- Drive backup helpers (pure: time comes in as arguments) ---- */
+
+  /* isStoreEmpty(store): true when there is nothing worth protecting —
+     no records and no debts. Categories, people, settings and recurring
+     rules alone do not count. Non-objects count as empty. */
+  function isStoreEmpty(store) {
+    if (!store || typeof store !== "object") return true;
+    const has = (a) => Array.isArray(a) && a.length > 0;
+    return !has(store.records) && !has(store.debts);
+  }
+
+  /* driveBackupName(date): "munitrakr-backup-YYYY-MM-DD.json" from the
+     LOCAL calendar date of `date`. */
+  function driveBackupName(date) {
+    const p = (n) => String(n).padStart(2, "0");
+    return "munitrakr-backup-" + date.getFullYear() + "-" + p(date.getMonth() + 1) + "-" + p(date.getDate()) + ".json";
+  }
+
+  /* parseDriveBackupName(name): "YYYY-MM-DD" for a daily backup name with a
+     real calendar date; null for anything else (kept files, other files). */
+  function parseDriveBackupName(name) {
+    if (typeof name !== "string") return null;
+    const m = /^munitrakr-backup-(\d{4}-\d{2}-\d{2})\.json$/.exec(name);
+    if (!m) return null;
+    const [y, mo, d] = m[1].split("-").map(Number);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    return m[1];
+  }
+
+  /* keptBackupName(ymd): the name a "keep forever" copy gets. */
+  function keptBackupName(ymd) {
+    return "munitrakr-backup-" + ymd + "-kept.json";
+  }
+
+  /* sortedBackups(files): parseable daily backups as { file, ymd }, newest
+     date first, ties in input order. Does not mutate the input. */
+  function sortedBackups(files) {
+    const out = [];
+    (Array.isArray(files) ? files : []).forEach((file, i) => {
+      const ymd = file ? parseDriveBackupName(file.name) : null;
+      if (ymd) out.push({ file, ymd, i });
+    });
+    out.sort((a, b) => (a.ymd < b.ymd ? 1 : a.ymd > b.ymd ? -1 : a.i - b.i));
+    return out;
+  }
+
+  /* pickBackupsToDelete(files, keep = 30): the file objects beyond the
+     newest `keep` daily backups. Unparseable names are never returned. */
+  function pickBackupsToDelete(files, keep) {
+    const n = keep === undefined ? 30 : keep;
+    return sortedBackups(files).slice(n).map((x) => x.file);
+  }
+
+  /* latestBackup(files): the newest daily backup file object, or null. */
+  function latestBackup(files) {
+    const s = sortedBackups(files);
+    return s.length ? s[0].file : null;
+  }
+
+  /* shouldAutoBackup(o): the scheduler's gate. Hard blockers first, then the
+     per-trigger rule: manual always; change/hidden only when dirty;
+     visible/launch when dirty or the last success is over 24 h old. */
+  function shouldAutoBackup(o) {
+    if (!o.connected || !o.online || o.empty || o.running || o.checkPending) return false;
+    switch (o.trigger) {
+      case "manual": return true;
+      case "change":
+      case "hidden": return !!o.dirty;
+      case "visible":
+      case "launch":
+        return !!(o.dirty || !o.lastSuccessAt || o.now - o.lastSuccessAt > 24 * 3600 * 1000);
+      default: return false;
+    }
+  }
+
+  /* relativeBackupTime(ms, now, fmtDate): "just now" / "N min ago" /
+     "N h ago" (same local day) / "yesterday" / fmtDate(date). */
+  function relativeBackupTime(ms, now, fmtDate) {
+    const diff = now - ms;
+    if (diff < 60 * 1000) return "just now";
+    const mins = Math.floor(diff / 60000);
+    if (mins < 60) return mins + " min ago";
+    const then = new Date(ms);
+    const cur = new Date(now);
+    const dayNo = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+    const days = Math.round((dayNo(cur) - dayNo(then)) / 86400000);
+    if (diff < 24 * 3600 * 1000 && days === 0) return Math.floor(diff / 3600000) + " h ago";
+    if (days === 1) return "yesterday";
+    return fmtDate(then);
+  }
+
+  /* syncButtonState(o): the cloud button's state. Order matters:
+     hidden > problem > busy > offline > pending > ok. */
+  function syncButtonState(o) {
+    if (!o.connected && !o.revoked) return "hidden";
+    const k = o.lastErrorKind;
+    if (o.revoked || k === "drive" || k === "server" || k === "revoked") return "problem";
+    if (o.running) return "busy";
+    if (k === "offline" || (o.online === false && (o.dirty || o.checkPending))) return "offline";
+    if (o.dirty || o.checkPending) return "pending";
+    return "ok";
+  }
+
+  /* humanSize(bytes): "<1 KB", "N KB" or "N.N MB". */
+  function humanSize(bytes) {
+    if (bytes < 1024) return "<1 KB";
+    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
   return {
     reconcileRenames, makeRateService, currencyChoices,
     iconHref, homeIconHref, effectiveIconChoice, headerIconHref,
@@ -945,5 +1056,8 @@
     iconsInUse, categoryDraftError, COLOR_PRESETS,
     normalizeCardAccent, cardAccentParts,
     groupByDay, dayLabelPrefix,
+    isStoreEmpty, driveBackupName, parseDriveBackupName, keptBackupName,
+    pickBackupsToDelete, latestBackup, shouldAutoBackup, relativeBackupTime,
+    syncButtonState, humanSize,
   };
 });
