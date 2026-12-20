@@ -52,13 +52,11 @@ This is the screen people see when they connect. Open the menu → **Google Auth
 
 **Data access**
 1. Click **Add or remove scopes**.
-2. Tick (or, in the "Manually add scopes" box, paste) these three, then click **Update**:
-   - `openid`
-   - `.../auth/userinfo.email` (shown as "See your primary Google Account email address"; this is the `email` permission)
+2. Tick (or, in the "Manually add scopes" box, paste) this one, then click **Update**:
    - `https://www.googleapis.com/auth/drive.file` ("See, edit, create and delete only the specific Google Drive files you use with this app")
-3. Check that all three appear in the **Non-sensitive** table, then save.
+3. Check that it appears in the **Non-sensitive** table, then save.
 
-   Only these three. Do not add any other Drive scope: wider ones need Google's review.
+   Only this one. (If `openid` and `.../auth/userinfo.email` are already listed in an existing project, leave them: they are harmless, the app no longer asks for them.) Do not add any other Drive scope: wider ones need Google's review.
 
 You should see: Audience shows **External** and **In production**; Data access lists the three scopes as non-sensitive.
 
@@ -134,8 +132,8 @@ You should see: `{"configured":true,"public":false,"binding":false}`
 
 ## Part C — Test on your phone
 
-1. Open MuniTrakr on your iPhone (the home-screen app). Settings → **App version** → **Check for updates** until the version line says `MuniTrakr v100`.
-2. Unlock the feature on this phone: in Settings, tap the version line (**MuniTrakr v100**) **5 times quickly** (within 3 seconds). A green line says "Google Drive backup unlocked on this device."
+1. Open MuniTrakr on your iPhone (the home-screen app). Settings → **App version** → **Check for updates** until the version line says `MuniTrakr v101`.
+2. Unlock the feature on this phone: in Settings, tap the version line (**MuniTrakr v101**) **5 times quickly** (within 3 seconds). A green line says "Google Drive backup unlocked on this device."
 3. Scroll to **Backup & Restore**. You should now see a **Google Drive** part with **Connect Google Drive**.
 4. Tap **Connect Google Drive** and sign in with the Google account whose Drive should hold the backups. Google lists what MuniTrakr may do. Tick the Drive permission if there is a box, then continue.
 5. Google sends you to a MuniTrakr page: "✓ Google Drive connected". Under it is a small line: **"Linked to this phone ✓"** or **"Not linked to this phone ✗"**. Read it and note which one you got before you leave the page (step 6 needs it). Then tap **Back to MuniTrakr** (inside the home-screen app), or tap **Done** (top left) if it opened in a sheet. Back in MuniTrakr, if the screen still says "Finishing connection…", tap **Finish connecting**.
@@ -170,7 +168,7 @@ To hide it again: delete the variable (or set it to anything other than `on`) an
 
 ## If something goes wrong
 
-**Google says "Google hasn't verified this app".** Unlikely: with only these three non-sensitive permissions and the app **In production** it normally does not appear. If it does: tap **Advanced** → **Go to MuniTrakr (unsafe)** to continue (it is your own app). To remove the warning for everyone, on Google Auth Platform click **Verify Branding** / **Publish branding** and send Google the branding details (free, for under 100 users). Also check that the Audience page really says **In production**, not Testing.
+**Google says "Google hasn't verified this app".** Unlikely: with only the one non-sensitive permission and the app **In production** it normally does not appear. If it does: tap **Advanced** → **Go to MuniTrakr (unsafe)** to continue (it is your own app). To remove the warning for everyone, on Google Auth Platform click **Verify Branding** / **Publish branding** and send Google the branding details (free, for under 100 users). Also check that the Audience page really says **In production**, not Testing.
 
 **Google refuses `fosz-munitrakr.pages.dev` as an authorized domain** (an error such as "Invalid domain" or "must be a top private domain"). Google may not accept a pages.dev address. The fix is a custom domain you own (for example `munitrakr.yourname.com`), added to the Cloudflare Pages project under **Custom domains**. Then repeat with the new address: authorized domain, home page, privacy link, the redirect URI in the OAuth client, and `DRIVE_REDIRECT_URI` in Cloudflare. The app itself must also be opened from the new address, because each address has its own stored data. Decide this with your developer first: it also needs the app's own data moved.
 
@@ -186,7 +184,7 @@ If the page shows an error or a "not found" instead of JSON, the functions did n
 
 **Google says "redirect_uri_mismatch" (Error 400).** The redirect address in the OAuth client (step 4) and the `DRIVE_REDIRECT_URI` value in Cloudflare (step 7) must be identical to `https://fosz-munitrakr.pages.dev/api/drive/callback`. Fix either one; after changing the Cloudflare value, deploy again.
 
-**"Not connected: Drive permission was not ticked".** On Google's permission screen the Drive box was left unticked. Connect again and tick it.
+**"Not connected: Google didn't give MuniTrakr access to Drive. Tap Connect and allow access."** Google did not grant the Drive permission. Connect again and allow access on Google's screen. If it keeps happening, check that `drive.file` is in the Data Access list (step above).
 
 **It stays on "Finishing connection…" / "Still waiting for Google".** Finish the sign-in at Google first, then come back and tap **Finish connecting**. After 10 minutes it says "Connection timed out — try again" (also if Settings was left open the whole time); tap **Connect Google Drive** again.
 

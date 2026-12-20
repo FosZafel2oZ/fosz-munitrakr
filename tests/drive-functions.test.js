@@ -197,7 +197,7 @@ stest("start: 302 to Google with every PKCE / offline parameter", async (m) => {
   assert.equal(q.get("client_id"), env.GOOGLE_CLIENT_ID);
   assert.equal(q.get("redirect_uri"), env.DRIVE_REDIRECT_URI);
   assert.equal(q.get("response_type"), "code");
-  assert.equal(q.get("scope"), "openid email https://www.googleapis.com/auth/drive.file");
+  assert.equal(q.get("scope"), "https://www.googleapis.com/auth/drive.file");
   assert.equal(q.get("access_type"), "offline");
   assert.equal(q.get("prompt"), "consent");
   assert.equal(q.get("include_granted_scopes"), "true");
@@ -514,7 +514,7 @@ stest("claim: ok — exchanges code + verifier, returns tokens + email, deletes 
       access_token: "ya29.access",
       refresh_token: "1//refresh",
       expires_in: 3599,
-      scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive.file",
+      scope: "https://www.googleapis.com/auth/drive.file",
       id_token: idToken({ email: "bill.ü@gmail.com", sub: "1" }),
     },
   }));
@@ -543,6 +543,40 @@ stest("claim: ok — exchanges code + verifier, returns tokens + email, deletes 
   const again = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env });
   assert.deepEqual(await again.json(), { status: "waiting" });
   assert.equal(calls.length, 1);
+});
+
+stest("claim: no id_token → email from the Drive about call (Bearer header, no token in the URL)", async (m) => {
+  const env = fakeEnv();
+  await parkCode(env, { code: "c" });
+  const calls = fakeFetch((c) => c.url.startsWith("https://oauth2.googleapis.com/token")
+    ? { body: { access_token: "ya29.acc", refresh_token: "1//r", expires_in: 3599, scope: "https://www.googleapis.com/auth/drive.file" } }
+    : { body: { user: { emailAddress: "bill@gmail.com" } } });
+  const res = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env });
+  assert.deepEqual(await res.json(), {
+    status: "ok", refreshToken: "1//r", accessToken: "ya29.acc", expiresIn: 3599, email: "bill@gmail.com",
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)");
+  assert.equal(calls[1].method, "GET");
+  assert.equal(calls[1].headers.Authorization, "Bearer ya29.acc");
+});
+
+stest("claim: the Drive about call failing (non-200, bad JSON, no field, network) still claims ok with email \"\"", async (m) => {
+  for (const about of [
+    () => ({ status: 403, body: { error: "x" } }),
+    () => ({ body: "not json" }),
+    () => ({ body: { user: {} } }),
+    () => ({ body: { user: { emailAddress: 5 } } }),
+    () => { throw new Error("network"); },
+  ]) {
+    const env = fakeEnv();
+    await parkCode(env, { code: "c" });
+    fakeFetch((c) => c.url.startsWith("https://oauth2.googleapis.com/token")
+      ? { body: { access_token: "a", refresh_token: "r", expires_in: 3600, scope: "https://www.googleapis.com/auth/drive.file" } }
+      : about());
+    const res = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env });
+    assert.deepEqual(await res.json(), { status: "ok", refreshToken: "r", accessToken: "a", expiresIn: 3600, email: "" });
+  }
 });
 
 stest("claim: waiting when nothing is parked (or it expired), no Google call", async (m) => {
@@ -579,9 +613,9 @@ stest("claim: denied when the sign-in was cancelled; entry deleted", async (m) =
 stest("claim: denied when drive.file was not granted (or refresh token missing)", async (m) => {
   const env = fakeEnv();
   await parkCode(env, { code: "c" });
-  fakeFetch(() => ({ body: { access_token: "a", refresh_token: "r", expires_in: 3600, scope: "openid email https://www.googleapis.com/auth/drive.filex" } }));
+  fakeFetch(() => ({ body: { access_token: "a", refresh_token: "r", expires_in: 3600, scope: "https://www.googleapis.com/auth/drive.filex" } }));
   const res = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env });
-  assert.deepEqual(await res.json(), { status: "denied", reason: "Drive permission was not ticked" });
+  assert.deepEqual(await res.json(), { status: "denied", reason: "Google didn't give MuniTrakr access to Drive. Tap Connect and allow access." });
   assert.equal(env.DRIVE_HANDOFF.has(STATE), false);
 
   const env2 = fakeEnv();
@@ -758,7 +792,7 @@ stest("sw.js skips /api/ before the cache logic; CACHE and SHELL untouched", asy
   const skip = sw.indexOf('if (url.pathname.startsWith("/api/")) return;');
   assert.ok(skip > 0, "exclusion present");
   assert.ok(skip < sw.indexOf("e.respondWith("), "before respondWith");
-  assert.match(sw, /const CACHE = "munitrakr-v100";/);
+  assert.match(sw, /const CACHE = "munitrakr-v101";/);
   assert.ok(!sw.includes("privacy.html"), "privacy.html not precached");
 });
 

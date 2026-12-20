@@ -6,7 +6,7 @@
 import {
   GOOGLE_TOKEN_URL, REASON_FAILED, REASON_NO_DRIVE, isConfigured,
   validState, validVerifier, readJsonBody, badRequest, json, postForm,
-  emailFromIdToken, hasDriveScope, reasonForError,
+  emailFromIdToken, emailFromDrive, hasDriveScope, reasonForError,
 } from "../../../lib/drive-server.js";
 
 export async function onRequestPost({ request, env }) {
@@ -55,12 +55,14 @@ export async function onRequestPost({ request, env }) {
   if (!hasDriveScope(d.scope)) {
     return json({ status: "denied", reason: REASON_NO_DRIVE });
   }
+  // No id_token (drive.file only): ask Drive. Never fails the claim.
+  const email = emailFromIdToken(d.id_token) || await emailFromDrive(d.access_token);
   const expiresIn = Number(d.expires_in);
   return json({
     status: "ok",
     refreshToken: d.refresh_token,
     accessToken: d.access_token,
     expiresIn: Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600,
-    email: emailFromIdToken(d.id_token),
+    email,
   });
 }
