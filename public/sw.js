@@ -44,6 +44,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (url.hostname.includes("frankfurter")) return; // FX API — always live
   if (e.request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/")) return; // Drive backup server — always live, never cached
 
   // Stale-while-revalidate: serve cached response instantly, refresh in
   // background. Trades "one stale load after a deploy" for a near-instant

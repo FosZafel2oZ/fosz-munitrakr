@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0b0d12" />
+<meta name="referrer" content="no-referrer" />
+<title>MuniTrakr — Privacy</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:#0b0d12}
+body{color:#eef1f6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;line-height:1.55;
+  padding:calc(24px + env(safe-area-inset-top,0px)) 18px calc(32px + env(safe-area-inset-bottom,0px))}
+main{max-width:640px;margin:0 auto}
+h1{font-size:24px;font-weight:700;margin-bottom:6px}
+.muted{color:#8b93a7;font-size:14px}
+section{background:#161a24;border:1px solid #262c3a;border-radius:18px;padding:18px 18px 16px;margin-top:16px}
+h2{font-size:16px;font-weight:700;margin-bottom:8px}
+p,li{font-size:15px;color:#c9cfdc}
+p+p{margin-top:8px}
+ul{padding-left:20px}
+li+li{margin-top:6px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;
+  background:#1d2230;border-radius:6px;padding:1px 6px;color:#eef1f6}
+a{color:#7c5cff}
+.back{display:inline-block;margin-top:22px;font-weight:600;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>Privacy</h1>
+  <p class="muted">MuniTrakr — a personal expense and debt tracker.</p>
+
+  <section>
+    <h2>Your data stays with you</h2>
+    <p>Everything you enter in MuniTrakr is stored only on your device, in the app's own storage. It is not sent to us or to anyone else.</p>
+    <p>If you turn on Google Drive backup, the app saves backup files to your own Google Drive, in a folder called <b>MuniTrakr Backups</b>. Those files are yours; only you (and anyone you share them with) can see them.</p>
+  </section>
+
+  <section>
+    <h2>What the MuniTrakr server does</h2>
+    <ul>
+      <li>Passes your Google sign-in through to the app when you connect Google Drive.</li>
+      <li>Keeps the one-time sign-in code for at most 10 minutes, until the app picks it up, then deletes it.</li>
+      <li>Gives the app short-lived Google access when it needs to back up.</li>
+      <li>Stores no data and no tokens. The key that lets the app back up stays on your device.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>The Google permission used</h2>
+    <p><code>drive.file</code> — the app can see and change only the files it created itself. It cannot see any other file in your Google Drive. It also reads your email address, only to show which account is connected.</p>
+  </section>
+
+  <section>
+    <h2>How to disconnect</h2>
+    <p>In MuniTrakr: <b>Settings → Backup &amp; Restore → Disconnect</b>. Or in your Google Account: <b>Security → Third-party access</b>, then remove MuniTrakr. Backup files already in your Drive stay there until you delete them.</p>
+  </section>
+
+  <section>
+    <h2>No tracking</h2>
+    <p>No ads, no analytics, no cookies, no tracking.</p>
+  </section>
+
+  <a class="back" href="./">Back to MuniTrakr</a>
+</main>
+</body>
+</html>
