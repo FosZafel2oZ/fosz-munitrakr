@@ -105,7 +105,7 @@ Still in your project: **Settings** → **Variables and Secrets** → **Add**. A
 
 Click **Save** after each.
 
-Do **not** add `DRIVE_BACKUP_PUBLIC` yet. Without it, the feature stays hidden for everyone except phones you unlock yourself. That is what you want while testing.
+Do **not** add `DRIVE_BACKUP_PUBLIC` or `DRIVE_REQUIRE_BINDING` yet. Without the first, the feature stays hidden for everyone except phones you unlock yourself. That is what you want while testing. The second is decided by your phone test (Part C, step 6).
 
 ### 8. Check the project layout (one time)
 The server code lives in the `functions/` and `lib/` folders at the top of the repository. Cloudflare only finds them if, under **Settings → Build** (or Build configuration):
@@ -125,10 +125,10 @@ If the next check still says `configured: false` after a retry, use the second r
 ### 10. Check that the server sees its settings
 Open https://fosz-munitrakr.pages.dev/api/drive/config in a browser.
 
-You should see: `{"configured":true,"public":false}`
+You should see: `{"configured":true,"public":false,"binding":false}`
 
 - `configured: true` means all four things are in place (the three settings and the storage box).
-- `public: false` is right for now.
+- `public: false` and `binding: false` are right for now.
 
 ---
 
@@ -138,23 +138,27 @@ You should see: `{"configured":true,"public":false}`
 2. Unlock the feature on this phone: in Settings, tap the version line (**MuniTrakr v100**) **5 times quickly** (within 3 seconds). A green line says "Google Drive backup unlocked on this device."
 3. Scroll to **Backup & Restore**. You should now see a **Google Drive** part with **Connect Google Drive**.
 4. Tap **Connect Google Drive** and sign in with the Google account whose Drive should hold the backups. Google lists what MuniTrakr may do. Tick the Drive permission if there is a box, then continue.
-5. Google sends you to a MuniTrakr page: "✓ Google Drive connected". Tap **Back to MuniTrakr** (inside the home-screen app), or tap **Done** (top left) if it opened in a sheet. Back in MuniTrakr, if the screen still says "Finishing connection…", tap **Finish connecting**.
-6. If your Drive already has MuniTrakr backups, a window asks **Restore from Drive**, **Upload from this phone** or **Cancel**. For a first test on a fresh Drive you will not see it. Cancel does not connect.
-7. The part now shows your email and "✓ Backed up just now". A cloud button with a green tick appears at the top right, left of the chart button.
-8. Make a change (add a record). The cloud turns to the accent colour with an up arrow ("changes waiting"). About 10 seconds later it goes back to the green tick. Tap the cloud: a small bubble says when the last backup was, and shows the account.
-9. Open Google Drive (drive.google.com, or the Drive app). You should see a folder **MuniTrakr Backups** with a file `munitrakr-backup-YYYY-MM-DD.json` (today's date).
-10. Optional: Settings → **Restore from Drive** shows the list of days. Do not pick one unless you want to replace this phone's data.
+5. Google sends you to a MuniTrakr page: "✓ Google Drive connected". Under it is a small line: **"Linked to this phone ✓"** or **"Not linked to this phone ✗"**. Read it and note which one you got before you leave the page (step 6 needs it). Then tap **Back to MuniTrakr** (inside the home-screen app), or tap **Done** (top left) if it opened in a sheet. Back in MuniTrakr, if the screen still says "Finishing connection…", tap **Finish connecting**.
+6. **The anti-phishing switch.** That line tells whether the sign-in could be tied to this phone. Why it matters: the check that the sign-in started inside MuniTrakr only stops a lazy trick. Someone could build a Google sign-in link of their own, send it to a friend of yours, and if the friend approves it, that person could read and change the friend's MuniTrakr backup files in Drive. The real protection is a small cookie that MuniTrakr's sign-in start page puts on the phone and checks when Google sends the person back. Whether iPhones bring that cookie back is what step 5 showed:
+   - **✓ Linked to this phone** — turn the protection on: Cloudflare → project → **Settings** → **Variables and Secrets** → **Add**: name `DRIVE_REQUIRE_BINDING`, value `on` (exactly that, lower case), **Production**. Save, then **deploy again** as in Part B step 9. Check that https://fosz-munitrakr.pages.dev/api/drive/config now shows `"binding":true`. Then Disconnect in the app and connect once more: it must still say "Linked to this phone ✓" and connect normally. Do this **before** Part D.
+   - **✗ Not linked to this phone** — leave `DRIVE_REQUIRE_BINDING` unset (with it on, nobody could connect) and tell your developer (Claude) before opening the feature to friends, so the remaining risk can be decided together.
+7. If your Drive already has MuniTrakr backups, a window asks **Restore from Drive**, **Upload from this phone** or **Cancel**. For a first test on a fresh Drive you will not see it. Cancel does not connect.
+8. The part now shows your email and "✓ Backed up just now". A cloud button with a green tick appears at the top right, left of the chart button.
+9. Make a change (add a record). The cloud turns to the accent colour with an up arrow ("changes waiting"). About 10 seconds later it goes back to the green tick. Tap the cloud: a small bubble says when the last backup was, and shows the account.
+10. Open Google Drive (drive.google.com, or the Drive app). You should see a folder **MuniTrakr Backups** with a file `munitrakr-backup-YYYY-MM-DD.json` (today's date).
+11. Optional: Settings → **Restore from Drive** shows the list of days. Do not pick one unless you want to replace this phone's data.
 
 Notes while testing:
 - Backups happen while the app is open, and when you leave it (home button / switch apps). iOS does not let a closed app do anything.
 - If you swipe the app away during an upload, the change stays marked as waiting and uploads the next time you open it.
+- If a backup hangs (for example the phone woke up with a half-dead connection), the app gives up on it after at most 90 seconds (20 seconds for the small requests around it), shows the red cloud, and tries again at the next chance (a change, opening the app, coming back online, or a tap on the cloud).
 - One phone per Google account. Two phones on one account write the same day's file; the last one wins for that day.
 
 ---
 
 ## Part D — Open it to friends (later)
 
-When you are happy with it:
+When you are happy with it, and **only after** Part C step 6 (`DRIVE_REQUIRE_BINDING` = `on`, or a decision with your developer if your phone showed ✗):
 1. Cloudflare → project → **Settings** → **Variables and Secrets** → **Add**: name `DRIVE_BACKUP_PUBLIC`, value `on` (exactly that, lower case), **Production**. Save.
 2. **Deploy again** exactly as in step 9: **Deployments** → newest deployment → **⋯** → **Retry deployment**, or push a new commit.
 3. Check https://fosz-munitrakr.pages.dev/api/drive/config now shows `"public":true`.
@@ -176,13 +180,15 @@ To hide it again: delete the variable (or set it to anything other than `on`) an
 - you deployed after adding them (step 9, use a fresh commit if a retry did not help).
 If the page shows an error or a "not found" instead of JSON, the functions did not deploy: check step 8 (root directory = repository root, output = `public`) and look at the deployment's build log.
 
-**Tapping Connect shows "Start connecting from MuniTrakr → Settings → Backup & Restore."** The sign-in start page only accepts being opened from inside MuniTrakr itself (so nobody can send someone a link). You probably opened the `/api/drive/start` address by hand, or from a bookmark or another app. Go to Settings → Backup & Restore → **Connect Google Drive** in the app. If it happens even from the button, note the device and iOS version and ask your developer.
+**Tapping Connect shows "Start connecting from MuniTrakr → Settings → Backup & Restore."** The sign-in start page only accepts being opened from inside MuniTrakr itself. (That stops someone from passing around MuniTrakr's own start link; it does not stop a sign-in link built directly at Google — that is what `DRIVE_REQUIRE_BINDING`, Part C step 6, is for.) You probably opened the `/api/drive/start` address by hand, or from a bookmark or another app. Tap **Back to MuniTrakr** on that page, then Settings → Backup & Restore → **Connect Google Drive** in the app. If it happens even from the button, note the device and iOS version and ask your developer.
+
+**"Not connected: Start connecting again from MuniTrakr on this phone".** `DRIVE_REQUIRE_BINDING` is on and this sign-in could not be tied to the phone that started it (the page said "Not linked to this phone ✗"). Start again from the app's **Connect Google Drive** button on the same phone, and finish the Google sign-in in the window that opens from it. If it keeps happening on an iPhone that showed ✓ before, turn `DRIVE_REQUIRE_BINDING` off again (delete it, deploy again) and ask your developer.
 
 **Google says "redirect_uri_mismatch" (Error 400).** The redirect address in the OAuth client (step 4) and the `DRIVE_REDIRECT_URI` value in Cloudflare (step 7) must be identical to `https://fosz-munitrakr.pages.dev/api/drive/callback`. Fix either one; after changing the Cloudflare value, deploy again.
 
 **"Not connected: Drive permission was not ticked".** On Google's permission screen the Drive box was left unticked. Connect again and tick it.
 
-**It stays on "Finishing connection…" / "Still waiting for Google".** Finish the sign-in at Google first, then come back and tap **Finish connecting**. After 10 minutes it says "Connection timed out — try again"; tap **Connect Google Drive** again.
+**It stays on "Finishing connection…" / "Still waiting for Google".** Finish the sign-in at Google first, then come back and tap **Finish connecting**. After 10 minutes it says "Connection timed out — try again" (also if Settings was left open the whole time); tap **Connect Google Drive** again.
 
 **The cloud button shows a red exclamation mark.** The last backup failed ("Google Drive didn't accept the backup" or "the backup server didn't answer"). Tap the cloud to try again. If Settings says "Google access was removed.", tap **Reconnect** (this also happens if you remove MuniTrakr in your Google Account, or after 6 months without use).
 
