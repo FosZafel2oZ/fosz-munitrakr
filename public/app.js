@@ -4831,7 +4831,9 @@ async function driveFolder(create) {
     id = f && f.id ? f.id : null;
     if (!id) throw driveErr("drive");
   }
-  if (id !== (d.folderId || null)) writeDrive({ folderId: id || undefined, todayFile: undefined });
+  // cache only while still connected (a Disconnect may have happened meanwhile)
+  if (id !== (d.folderId || null) && readDrive().refreshToken)
+    writeDrive({ folderId: id || undefined, todayFile: undefined });
   return id;
 }
 // Every file in the folder this app can see: [{ id, name, size, modifiedTime }].
@@ -4866,7 +4868,7 @@ async function driveUpload(folderId, name, content) {
       body: content,
     });
     if (res.ok) {
-      writeDrive({ todayFile: { name, id, folderId } });
+      if (readDrive().refreshToken) writeDrive({ todayFile: { name, id, folderId } });
       return { id, created: false };
     }
     if (res.status !== 404) throw driveErr("drive", res.status);
@@ -4884,7 +4886,7 @@ async function driveUpload(folderId, name, content) {
     body,
   });
   if (!f || !f.id) throw driveErr("drive");
-  writeDrive({ todayFile: { name, id: f.id, folderId } });
+  if (readDrive().refreshToken) writeDrive({ todayFile: { name, id: f.id, folderId } });
   return { id: f.id, created: true };
 }
 // After a new day's file: keep the newest DRIVE_KEEP daily files. The helper
@@ -5060,6 +5062,9 @@ async function driveConnectCheck() {
     const folderId = await driveFolder(false);
     const files = folderId ? await driveListFolder(folderId) : [];
     driveChecking = false;
+    // Disconnected / cancelled (or finished elsewhere) while listing: stop here.
+    const now = readDrive();
+    if (!now.refreshToken || !now.checkPending) return;
     if (latestBackup(files)) openDriveCheck(files, folderId);
     else await driveFinishConnect(); // Drive has no backups
   } catch (e) {
@@ -5076,9 +5081,11 @@ async function driveConnectCheck() {
 async function driveFinishConnect() {
   loadStore();
   const empty = isStoreEmpty(store);
-  writeDrive({ checkPending: undefined, lastError: null });
+  // One write: the check is done and, with data on the phone, "never backed
+  // up yet" reads as changes waiting (dirty) — never a moment with neither.
+  if (!empty) driveDirtyGen++;
+  writeDrive(Object.assign({ checkPending: undefined, lastError: null }, empty ? {} : { dirty: true }));
   if (empty) return;
-  markDriveDirty(); // "never backed up yet" reads as changes waiting
   await runDriveBackup({ trigger: "connect" });
 }
 function driveDayLabel(ymdStr) {
@@ -5146,17 +5153,20 @@ async function driveCheckUpload() {
   if (!latest) return;
   driveCheckBusy(true, "Keeping a copy of your Drive backup…", "mute");
   try {
-    // Kept copy of the newest old backup first, so the old device's last
-    // state can always be restored (its name never parses as a daily file).
-    const keptName = keptBackupName(parseDriveBackupName(latest.name));
-    if (!c.files.some((f) => f.name === keptName)) {
-      const r = await driveJson(DRIVE_API + "/" + encodeURIComponent(latest.id) + "/copy?fields=id,name", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: keptName, parents: [c.folderId] }),
-      });
-      if (!r || !r.id) throw driveErr("drive");
-    }
+    // Kept copy of the newest old backup first, always, so the old device's
+    // last state can be restored: today's daily file may be PATCHed next.
+    // Name: "...-kept.json", or the next free "...-kept-2.json", "-kept-3.json"…
+    // (never parses as a daily file, so retention never deletes it).
+    const taken = new Set(c.files.map((f) => f.name));
+    const base = keptBackupName(parseDriveBackupName(latest.name));
+    let keptName = base;
+    for (let n = 2; taken.has(keptName); n++) keptName = base.replace(/\.json$/, "-" + n + ".json");
+    const r = await driveJson(DRIVE_API + "/" + encodeURIComponent(latest.id) + "/copy?fields=id,name", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: keptName, parents: [c.folderId] }),
+    });
+    if (!r || !r.id) throw driveErr("drive");
   } catch (e) {
     driveCheckBusy(false, DRIVE_PROBLEM_TEXT[driveErrKind(e)]);
     if (!readDrive().refreshToken) closeDriveCheck(); // access removed meanwhile
@@ -5187,19 +5197,22 @@ async function driveRevokeAndClear() {
 /* ---- Restore from Drive (spec §5.6) ---- */
 let driveRestoreRows = [];
 let driveRestoreSeq = 0;
-// Daily files and "-kept" copies, newest date first (a day's file before its kept copy).
+// Daily files and kept copies ("-kept.json", "-kept-2.json", …), newest date
+// first; within a day the daily file, then its kept copies newest first.
 function driveBackupRows(files) {
   const rows = [];
   files.forEach((f) => {
     let day = parseDriveBackupName(f.name);
-    let kept = false;
-    if (!day && /-kept\.json$/.test(f.name)) {
-      day = parseDriveBackupName(f.name.replace(/-kept\.json$/, ".json"));
-      kept = !!day;
+    let kept = 0; // 0 = daily file, 1 = "-kept", N = "-kept-N"
+    const m = day ? null : /-kept(?:-([1-9]\d*))?\.json$/.exec(f.name);
+    if (m) {
+      day = parseDriveBackupName(f.name.slice(0, m.index) + ".json");
+      kept = day ? (m[1] ? Number(m[1]) : 1) : 0;
     }
     if (day) rows.push({ id: f.id, day, kept, size: Number(f.size) });
   });
-  rows.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.kept - b.kept));
+  rows.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 :
+    !a.kept !== !b.kept ? (a.kept ? 1 : -1) : b.kept - a.kept));
   return rows;
 }
 function driveRestoreSay(text, kind) {
