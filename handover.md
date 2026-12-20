@@ -41,7 +41,7 @@ ProjectExpenses/
 │  ├─ recurring.test.js            cadence + rule logic
 │  ├─ finance-helpers.test.js      reconcileRenames + FX caching + iconHref/homeIconHref/effectiveIconChoice/headerIconHref/iconChoiceFromPicture/migrateIconChoices + amountInDefault/countNotCounted/applyMarkup/clearConversionFields/planReconversion/reconversionMarkupPct/dedupeGetRate/mapLimit + summarizeTotals/summaryAverage/yearsAverage + categoryBreakdown/summaryBreakdown + recentPicks + labelSqueeze/labelWords + recFilterKey/recFilterRows/recFilterToggle/recFilterMatch + iconsInUse/categoryDraftError/COLOR_PRESETS + normalizeCardAccent/cardAccentParts + groupByDay/dayLabelPrefix
 │  ├─ drive-helpers.test.js        the ten Drive-backup helpers (12 tests)
-│  ├─ drive-functions.test.js      the six `functions/api/drive/*` handlers imported as ESM with a fake `fetch` and an in-memory KV, `sw.js`'s `/api/` exclusion, `privacy.html` (29 tests)
+│  ├─ drive-functions.test.js      the six `functions/api/drive/*` handlers imported as ESM with a fake `fetch` and an in-memory KV, `sw.js`'s `/api/` exclusion, `privacy.html` (31 tests)
 │  ├─ debts.test.js                personBalances + cycle reset + settlements (incl. not-counted items skipped, cent-exact closure) + planDebtReconversion
 │  └─ debt-card.test.js          share-card model wording + balance math
 ├─ serve.js                        zero-dep static server (local preview)
@@ -630,7 +630,7 @@ A third floating button, shown only while connected (or after access was removed
 The bubble closes after 3 s or on a tap elsewhere. Known quirk: after every record and debt is deleted the store is "empty", so that deletion is never uploaded and the button stays on "changes waiting" (a tap says "Nothing to back up yet").
 
 ### Tests
-`tests/drive-helpers.test.js` (12) tests the pure helpers; `tests/drive-functions.test.js` (29) imports the six handlers as ESM (Node loads the plain `.js` files by syntax detection; the file silences the one `MODULE_TYPELESS_PACKAGE_JSON` warning) with a fake `fetch` and an in-memory KV, plus the `sw.js` exclusion and `privacy.html`. Everything in `app.js` (connect flow, check, scheduler, button, restore) has no Node test; during the build it was checked in a headless-Edge harness against faked `/api/drive/*` and faked `googleapis.com` — real Google and the real Cloudflare runtime were never reached, so the first real run is the owner's own test on the phone (`docs/google-drive-setup.md`).
+`tests/drive-helpers.test.js` (12) tests the pure helpers; `tests/drive-functions.test.js` (31) imports the six handlers as ESM (Node loads the plain `.js` files by syntax detection; the file silences the one `MODULE_TYPELESS_PACKAGE_JSON` warning) with a fake `fetch` and an in-memory KV, plus the `sw.js` exclusion and `privacy.html`. Everything in `app.js` (connect flow, check, scheduler, button, restore) has no Node test; during the build it was checked in a headless-Edge harness against faked `/api/drive/*` and faked `googleapis.com` — real Google and the real Cloudflare runtime were never reached, so the first real run is the owner's own test on the phone (`docs/google-drive-setup.md`).
 
 ### Known limits and notes
 - **iOS runs nothing while the app is closed** (no Background Sync in WebKit): "automatic" means while the app is open and when it is being left. A swipe-away mid-upload leaves `dirty` set; the next launch retries.

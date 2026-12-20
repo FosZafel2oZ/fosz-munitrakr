@@ -58,7 +58,7 @@ This is the screen people see when they connect. Open the menu → **Google Auth
 
    Only this one. (If `openid` and `.../auth/userinfo.email` are already listed in an existing project, leave them: they are harmless, the app no longer asks for them.) Do not add any other Drive scope: wider ones need Google's review.
 
-You should see: Audience shows **External** and **In production**; Data access lists the three scopes as non-sensitive.
+You should see: Audience shows **External** and **In production**; Data access lists the `drive.file` scope (older projects may also show openid/email; harmless).
 
 ### 4. Create the OAuth client
 1. Left menu → **Clients** → **Create client**.
@@ -135,7 +135,7 @@ You should see: `{"configured":true,"public":false,"binding":false}`
 1. Open MuniTrakr on your iPhone (the home-screen app). Settings → **App version** → **Check for updates** until the version line says `MuniTrakr v101`.
 2. Unlock the feature on this phone: in Settings, tap the version line (**MuniTrakr v101**) **5 times quickly** (within 3 seconds). A green line says "Google Drive backup unlocked on this device."
 3. Scroll to **Backup & Restore**. You should now see a **Google Drive** part with **Connect Google Drive**.
-4. Tap **Connect Google Drive** and sign in with the Google account whose Drive should hold the backups. Google lists what MuniTrakr may do. Tick the Drive permission if there is a box, then continue.
+4. Tap **Connect Google Drive** and sign in with the Google account whose Drive should hold the backups. Google lists what MuniTrakr may do. There is no box to tick; just tap Continue / Allow.
 5. Google sends you to a MuniTrakr page: "✓ Google Drive connected". Under it is a small line: **"Linked to this phone ✓"** or **"Not linked to this phone ✗"**. Read it and note which one you got before you leave the page (step 6 needs it). Then tap **Back to MuniTrakr** (inside the home-screen app), or tap **Done** (top left) if it opened in a sheet. Back in MuniTrakr, if the screen still says "Finishing connection…", tap **Finish connecting**.
 6. **The anti-phishing switch.** That line tells whether the sign-in could be tied to this phone. Why it matters: the check that the sign-in started inside MuniTrakr only stops a lazy trick. Someone could build a Google sign-in link of their own, send it to a friend of yours, and if the friend approves it, that person could read and change the friend's MuniTrakr backup files in Drive. The real protection is a small cookie that MuniTrakr's sign-in start page puts on the phone and checks when Google sends the person back. Whether iPhones bring that cookie back is what step 5 showed:
    - **✓ Linked to this phone** — turn the protection on: Cloudflare → project → **Settings** → **Variables and Secrets** → **Add**: name `DRIVE_REQUIRE_BINDING`, value `on` (exactly that, lower case), **Production**. Save, then **deploy again** as in Part B step 9. Check that https://fosz-munitrakr.pages.dev/api/drive/config now shows `"binding":true`. Then Disconnect in the app and connect once more: it must still say "Linked to this phone ✓" and connect normally. Do this **before** Part D.
