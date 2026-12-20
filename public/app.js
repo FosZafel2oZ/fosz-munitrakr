@@ -4549,14 +4549,21 @@ function checkBackupData(data) {
 // Replaces this device's data with a parsed backup and reloads: the same
 // check and normalisation the file Restore always used. Shared by the file
 // Restore and Restore from Drive. Throws on invalid data (nothing written).
-// fin_drive is not touched, so a Drive connection survives a restore.
+// The Drive connection survives a restore.
 // msgEl: where "Restored. Reloading…" shows (default #backupMsg).
+// Storage refusing the data (full) throws too: the saved data and the
+// in-memory store stay as they were, no reload, no Drive flag.
+// fin_drive gets one flag when connected: keepBeforeNext (spec §5.6).
 function applyBackupData(data, msgEl) {
   checkBackupData(data);
   store = data;
   if (!store.settings) store.settings = defaultSettings();
   if (!store.profile) store.profile = { displayName: "Me" };
-  saveStore();
+  if (!saveStore()) {
+    loadStore(); // back to what is saved
+    throw new Error("this phone's storage is full.");
+  }
+  driveMarkRestored(); // the next backup keeps a copy of today's Drive file first
   const m = msgEl || $("#backupMsg");
   m.style.color = "var(--in)";
   m.textContent = "Restored. Reloading…";
@@ -4645,7 +4652,9 @@ function driveHelpersOk() {
      pending        { connectId, verifier, startedAt } while connecting (≤ 10 min)
      checkPending   true = connected, but the connect check still waits for a choice
      config         last GET /api/drive/config answer { configured, public }
-     connectNote    line for the Not connected state ("Connection timed out — try again", "Not connected: …") */
+     connectNote    line for the Not connected state ("Connection timed out — try again", "Not connected: …")
+     keepBeforeNext true = a restore happened: the next backup first copies today's
+                    daily file (if any) to a free "-kept" name (spec §5.6) */
 function readDrive() {
   try {
     const d = JSON.parse(localStorage.getItem(DRIVE_KEY) || "null");
@@ -4703,6 +4712,26 @@ function driveChanged() {
 function markDriveDirty() {
   driveDirtyGen++;
   if (readDrive().dirty !== true) writeDrive({ dirty: true });
+}
+// A restore was saved (applyBackupData): while connected, the next backup
+// keeps a copy of today's daily file before replacing it (spec §5.6).
+let driveKeepGen = 0; // bumped by every restore: a restore during a run keeps the flag
+function driveMarkRestored() {
+  try {
+    if (!readDrive().refreshToken) return;
+    driveKeepGen++;
+    writeDrive({ keepBeforeNext: true });
+  } catch {}
+}
+// The next free "keep forever" name for the day ymd, given the folder's
+// files: "munitrakr-backup-YYYY-MM-DD-kept.json", then "-kept-2.json", "-kept-3.json"…
+// (never parses as a daily file, so retention never deletes it).
+function driveFreeKeptName(files, ymd) {
+  const taken = new Set((files || []).map((f) => f.name));
+  const base = keptBackupName(ymd);
+  let name = base;
+  for (let n = 2; taken.has(name); n++) name = base.replace(/\.json$/, "-" + n + ".json");
+  return name;
 }
 
 function driveErr(kind, status) {
@@ -4917,6 +4946,18 @@ async function driveDownload(id) {
   }
 }
 
+// files.copy of `file` (a daily backup) to the next free kept name in the folder.
+async function driveCopyKept(file, files, folderId) {
+  const keptName = driveFreeKeptName(files, parseDriveBackupName(file.name));
+  const r = await driveJson(DRIVE_API + "/" + encodeURIComponent(file.id) + "/copy?fields=id,name", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: keptName, parents: [folderId] }),
+  });
+  if (!r || !r.id) throw driveErr("drive");
+  return r;
+}
+
 /* ---- One backup run ----
    runDriveBackup({ trigger }) uploads the store (compact JSON) as today's
    file, then (new day's file only) applies retention. trigger: "manual"
@@ -4937,13 +4978,28 @@ async function runDriveBackup({ trigger } = {}) {
   if (isStoreEmpty(store)) return { ok: false, reason: "empty" };
   const content = JSON.stringify(store); // compact (spec §5.4)
   const gen = driveDirtyGen;
+  const keep = d.keepBeforeNext === true; // a restore came before this run
+  const keepGen = driveKeepGen;
   driveRunning = true;
   driveChanged();
   let out;
   try {
     if (navigator.onLine === false) throw driveErr("offline");
     const folderId = await driveFolder(true);
-    const up = await driveUpload(folderId, driveBackupName(new Date()), content);
+    const name = driveBackupName(new Date());
+    if (keep) {
+      // After a restore: keep today's daily file (if any) as a "-kept" copy
+      // before it is replaced. The flag is cleared as soon as the copy exists
+      // (not after the upload): a failed upload leaves today's file as it
+      // was, already kept, so a retry must not copy it again. A failed copy
+      // keeps the flag (the run fails, the next one copies). A restore during
+      // this run sets the flag again (driveKeepGen) and is not cleared here.
+      const files = await driveListFolder(folderId);
+      const today = files.find((f) => f.name === name);
+      if (today) await driveCopyKept(today, files, folderId);
+      if (driveKeepGen === keepGen && readDrive().refreshToken) writeDrive({ keepBeforeNext: undefined });
+    }
+    const up = await driveUpload(folderId, name, content);
     if (up.created) {
       // The backup itself landed; a failed clean-up is retried after the next new day's file.
       try { await driveRetention(folderId); } catch {}
@@ -5148,9 +5204,8 @@ async function driveCheckRestore() {
   driveCheckBusy(true, "Restoring…", "mute");
   try {
     const data = await driveDownload(latest.id);
-    checkBackupData(data);
-    writeDrive({ checkPending: undefined, lastError: null });
-    applyBackupData(data, $("#driveCheckMsg"));
+    applyBackupData(data, $("#driveCheckMsg")); // throws when invalid / not saved
+    writeDrive({ checkPending: undefined, lastError: null }); // only once it is saved
   } catch (e) {
     driveCheckBusy(false, e && e.kind ? DRIVE_PROBLEM_TEXT[driveErrKind(e)] : "Restore failed: " + (e && e.message));
   }
@@ -5163,18 +5218,7 @@ async function driveCheckUpload() {
   try {
     // Kept copy of the newest old backup first, always, so the old device's
     // last state can be restored: today's daily file may be PATCHed next.
-    // Name: "...-kept.json", or the next free "...-kept-2.json", "-kept-3.json"…
-    // (never parses as a daily file, so retention never deletes it).
-    const taken = new Set(c.files.map((f) => f.name));
-    const base = keptBackupName(parseDriveBackupName(latest.name));
-    let keptName = base;
-    for (let n = 2; taken.has(keptName); n++) keptName = base.replace(/\.json$/, "-" + n + ".json");
-    const r = await driveJson(DRIVE_API + "/" + encodeURIComponent(latest.id) + "/copy?fields=id,name", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: keptName, parents: [c.folderId] }),
-    });
-    if (!r || !r.id) throw driveErr("drive");
+    await driveCopyKept(latest, c.files, c.folderId);
   } catch (e) {
     driveCheckBusy(false, DRIVE_PROBLEM_TEXT[driveErrKind(e)]);
     if (!readDrive().refreshToken) closeDriveCheck(); // access removed meanwhile
