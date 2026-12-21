@@ -827,7 +827,7 @@ stest("sw.js skips /api/ before the cache logic; CACHE and SHELL untouched", asy
   const skip = sw.indexOf('if (url.pathname.startsWith("/api/")) return;');
   assert.ok(skip > 0, "exclusion present");
   assert.ok(skip < sw.indexOf("e.respondWith("), "before respondWith");
-  assert.match(sw, /const CACHE = "munitrakr-v101";/);
+  assert.match(sw, /const CACHE = "munitrakr-v102";/);
   assert.ok(!sw.includes("privacy.html"), "privacy.html not precached");
 });
 

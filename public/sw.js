@@ -1,5 +1,5 @@
 /* MuniTrakr service worker — network-first (fresh when online, works offline) */
-const CACHE = "munitrakr-v101";
+const CACHE = "munitrakr-v102";
 const SHELL = [
   "./",
   "./index.html",
