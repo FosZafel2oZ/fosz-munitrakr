@@ -1634,6 +1634,82 @@ function refresh() {
   renderDashboard(visible);
   renderBulk(visible);
   if (currentView === "summary") renderSummary();
+  consumeFlash("records");
+}
+
+/* ---------------- New / edited row flash (v102) ----------------
+   A save that adds or edits rows calls setFlash(ids, kind, scope, personIds)
+   just before its re-render: the record submit (POST "new", PUT "edit") and
+   banner Confirm / Confirm all ("new") before loadRecords → refresh();
+   Add Debt (single or both split halves, "new") and a debt edit ("edit")
+   before rerenderActiveDebtView(). That first render consumes and clears it
+   (consumeFlash), found or not, so a later refresh() — a range, type or
+   slice change — never replays it. Only the list on the screen being looked
+   at plays (flashTarget, finance-helpers.js); a row that isn't in it (other
+   type, out of range, filtered, past the dashboard's 10) plays nothing. */
+let pendingFlash = null;
+function setFlash(ids, kind, scope, personIds) {
+  pendingFlash = typeof flashRequest === "function" // older cached helpers: none
+    ? flashRequest(ids, kind, scope, personIds) : null;
+}
+function consumeFlash(scope) {
+  const f = pendingFlash;
+  pendingFlash = null;
+  if (!f || typeof flashTarget !== "function") return;
+  const t = flashTarget(f, { scope, view: currentView, mode: currentMode });
+  // After the frame's layout: code right after the render (renderConfirmBanner
+  // after a Confirm) may still move the list.
+  if (t) requestAnimationFrame(() => playFlash(t));
+}
+const FLASH_SCROLL_WAIT = 0.35; // s: a smooth scroll runs before the row plays
+function playFlash(t) {
+  const list = document.getElementById(t.list);
+  if (!list || !list.getClientRects().length) return; // its screen is hidden
+  const want = new Set(t.ids);
+  const attr = t.key === "personId" ? "personId" : "id";
+  const els = [...list.querySelectorAll(t.key === "personId" ? "[data-person-id]" : "[data-id]")]
+    .filter((el) => want.has(el.dataset[attr]));
+  if (!els.length) return;
+  const reduce = !!(window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const cls = flashClass(t.kind, reduce);
+  // Off-screen: bring the topmost row into view first. The visible band is
+  // the viewport less the row's scroll margins (styles.css: the top bar +
+  // the sticky day label above, the dock/FAB below). Measured at full height,
+  // before the class collapses a new row (its top edge doesn't move as it
+  // opens, so it ends where the scroll put it).
+  const first = els[0];
+  const cs = getComputedStyle(first);
+  const band = {
+    top: parseFloat(cs.scrollMarginTop) || 0,
+    bottom: window.innerHeight - (parseFloat(cs.scrollMarginBottom) || 0),
+  };
+  let wait = 0;
+  if (flashNeedsScroll(first.getBoundingClientRect(), band)) {
+    first.scrollIntoView({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
+    if (!reduce) wait = FLASH_SCROLL_WAIT;
+  }
+  els.forEach((el) => {
+    // The glow animates the row's own box-shadow (aero and the card-accent
+    // stripe own ::before/::after), so the row's resting shadow rides along.
+    const shadow = getComputedStyle(el).boxShadow;
+    el.style.setProperty("--flash-base", shadow && shadow !== "none" ? shadow : "0 0 #0000");
+    el.style.setProperty("--flash-h", el.offsetHeight + "px"); // the slide's end height
+    el.style.setProperty("--flash-delay", wait + "s");
+    const done = (e) => {
+      if (e.target !== el) return; // a child's animation, bubbled
+      // .rec-flash-new runs two animations: wait for the glow (the last).
+      if (e.type === "animationend" && e.animationName !== "recFlashGlow") return;
+      el.classList.remove(cls);
+      el.removeEventListener("animationend", done);
+      el.removeEventListener("animationcancel", done);
+    };
+    el.addEventListener("animationend", done);
+    // Cancelled (its screen hidden mid-play): drop the class, or showing the
+    // screen again would replay it.
+    el.addEventListener("animationcancel", done);
+    el.classList.add(cls);
+  });
 }
 
 /* ---------------- Summary page (MuniTrakr) ----------------
@@ -2019,6 +2095,7 @@ function renderDashboard(list) {
   const buildRow = (r) => {
     const el = document.createElement("div");
     el.className = "rec";
+    el.dataset.id = r.id; // the row flash finds it (playFlash)
     decorateRecCard(el, r);
     el.innerHTML = recordCardHTML(r, { grouped });
     el.addEventListener("click", () => openModal(r));
@@ -2211,6 +2288,7 @@ function renderBulk(list) {
   const buildRow = (r) => {
     const el = document.createElement("div");
     el.className = "rec" + (multiSelect && selected.has(r.id) ? " selected" : "");
+    el.dataset.id = r.id; // the row flash finds it (playFlash)
     decorateRecCard(el, r);
     if (multiSelect) {
       const chk = document.createElement("input");
@@ -4732,7 +4810,10 @@ async function submitRecordForm() {
   // stamps the rule's id on the saved record and advances the rule. Skipped
   // (already disarmed) when an earlier step failed.
   if (onSaved && savedRecord) await step("link", () => onSaved(savedRecord));
+  const flashKind = editingId ? "edit" : "new"; // closeModal clears editingId
   closeModal();
+  // The record landed, so it animates even when a later step failed.
+  if (savedRecord) setFlash([savedRecord.id], flashKind, "records");
   await loadRecords();
   if (failed) {
     // Storage full: the approved text for that step. Any other error: its own
@@ -7626,7 +7707,9 @@ function dropPending(p) {
 // is still queued; a paused rule's rows stay actionable, as in v101); otherwise it is dropped and nothing is
 // written. A rule edited or renamed during the wait gets its record built
 // again from the rule as saved (recordMatchesRule), up to 3 tries.
-async function confirmPending(p) {
+// `flashed` (Confirm all): collect the new record's id there instead of
+// flashing it now — Confirm all flashes every confirmed record at the end.
+async function confirmPending(p, flashed) {
   if (!p) return false;
   const gen = storeGeneration;
   for (let tries = 0; tries < 3; tries++) {
@@ -7644,6 +7727,8 @@ async function confirmPending(p) {
     recAdvanceRule(rule, p.dueDate);
     if (!commitOrShow()) return false;
     removePending(p);
+    if (flashed) flashed.push(rec.id);
+    else setFlash([rec.id], "new", "records");
     await loadRecords();
     renderConfirmBanner();
     return true;
@@ -7708,8 +7793,15 @@ function editPending(p) {
 }
 
 async function confirmAllPending() {
+  // Each confirm re-renders the lists; the rows all play once, together, after
+  // the last one (a flash per confirm would cut the previous one short).
+  const flashed = [];
   while (pendingConfirmations.length)
-    if (!(await confirmPending(pendingConfirmations[0]))) break;
+    if (!(await confirmPending(pendingConfirmations[0], flashed))) break;
+  if (flashed.length) {
+    setFlash(flashed, "new", "records");
+    refresh();
+  }
 }
 function skipAllPending() {
   while (pendingConfirmations.length) if (!skipPending(pendingConfirmations[0])) break;
@@ -8395,6 +8487,8 @@ async function saveDebtFromModal() {
     store.debts[at] = updated;
     if (!commitOrShow(err)) return; // storage full: the editor stays open
     closeDebtModal();
+    // Glow only; a debt moved to another person lights both people's cards.
+    setFlash([updated.id], "edit", "debts", [existing.personId, updated.personId]);
     rerenderActiveDebtView();
     return;
   }
@@ -8433,6 +8527,7 @@ async function saveDebtFromModal() {
       throw e;
     }
     closeDebtModal();
+    setFlash([plan.a.id], "new", "debts", [plan.a.personId]); // insertSingleDebt gave it its id
     rerenderActiveDebtView();
     return;
   }
@@ -8457,6 +8552,7 @@ function rerenderActiveDebtView() {
   } else if (currentView === "debt-records") {
     renderDebtRecords();
   }
+  consumeFlash("debts"); // a debt save's row flash (setFlash), one-shot
 }
 
 function openSplitConfirmModal(plan, defaultCurrency, personId) {
@@ -8521,6 +8617,7 @@ function openSplitConfirmModal(plan, defaultCurrency, personId) {
     }
     closeSplitConfirmModal();
     closeDebtModal();
+    setFlash([recA.id, recB.id], "new", "debts", [recA.personId, recB.personId]);
     rerenderActiveDebtView();
   };
 
@@ -8815,6 +8912,7 @@ function renderPersonHistory(personId) {
     const card = document.createElement("div");
     card.className = "dbt-history-row " + dirClass(d.type)
       + (debtMultiSelect && debtSelected.has(d.id) ? " selected" : "");
+    card.dataset.id = d.id; // the row flash finds it (playFlash)
     // Counted: amount in the default currency (+ original when converted).
     // Not counted: original amount + "not counted · not in <DEF>".
     const amt = rowAmount(d, "dbt-orig");
@@ -8953,6 +9051,7 @@ function renderDebtRecords() {
     const p = peopleById[d.personId];
     const el = document.createElement("div");
     el.className = "rec" + (debtMultiSelect && debtSelected.has(d.id) ? " selected" : "");
+    el.dataset.id = d.id; // the row flash finds it (playFlash)
     if (debtMultiSelect) {
       const chk = document.createElement("input");
       chk.type = "checkbox";

@@ -1154,6 +1154,67 @@
     return "ok";
   }
 
+  /* ---------- New / edited row flash (v102) ----------
+     A save asks for its rows to be animated with a one-shot request; the
+     first render after the save consumes it (app.js pendingFlash).
+     flashRequest(ids, kind, scope, personIds): the request, or null when
+     there is nothing to find. ids = record or debt ids (non-empty strings,
+     de-duplicated); kind "edit" = glow only, anything else "new" (slide in +
+     glow); scope "debts" (DebtTrakr lists) or "records" (MuniTrakr lists);
+     personIds = the people whose debt-dashboard card glows. */
+  function flashRequest(ids, kind, scope, personIds) {
+    const clean = (a) => Array.from(new Set((Array.isArray(a) ? a : [])
+      .filter((x) => typeof x === "string" && x !== "")));
+    const rowIds = clean(ids);
+    const people = clean(personIds);
+    if (!rowIds.length && !people.length) return null;
+    return {
+      ids: rowIds,
+      kind: kind === "edit" ? "edit" : "new",
+      scope: scope === "debts" ? "debts" : "records",
+      personIds: people,
+    };
+  }
+  /* flashTarget(flash, o): where a render consuming `flash` plays it, or null.
+     o = { scope, view, mode } of the consumer (refresh() is "records",
+     the DebtTrakr re-render is "debts") and the screen being looked at. Only
+     the list on that screen plays: dashboard Recent (#dashRecordsList) or the
+     Records page (#bulkList) in MuniTrakr; the debt dashboard's person cards
+     (#dbtPersonList, by person id, glow only), a person's history (#phList)
+     or All debt records (#dbtRecList) in DebtTrakr.
+     Returns { list, key: "id" | "personId", ids, kind }. */
+  function flashTarget(flash, o) {
+    if (!flash || !o || flash.scope !== o.scope) return null;
+    const rows = (list) => (flash.ids.length
+      ? { list, key: "id", ids: flash.ids.slice(), kind: flash.kind } : null);
+    if (o.scope === "records") {
+      if (o.mode !== "finance") return null;
+      if (o.view === "dashboard") return rows("dashRecordsList");
+      if (o.view === "records") return rows("bulkList");
+      return null;
+    }
+    if (o.mode !== "debt") return null;
+    if (o.view === "dashboard")
+      return flash.personIds.length
+        ? { list: "dbtPersonList", key: "personId", ids: flash.personIds.slice(), kind: "edit" }
+        : null;
+    if (o.view === "person-history") return rows("phList");
+    if (o.view === "debt-records") return rows("dbtRecList");
+    return null;
+  }
+  /* flashClass(kind, reduceMotion): the row's class — "rec-flash-new"
+     (slide in + glow) for a new row, "rec-flash-glow" for an edit or when
+     the phone asks for reduced motion. */
+  function flashClass(kind, reduceMotion) {
+    return kind === "new" && !reduceMotion ? "rec-flash-new" : "rec-flash-glow";
+  }
+  /* flashNeedsScroll(rect, band): true when the row's box ({top, bottom},
+     viewport px) is not wholly inside the visible band ({top, bottom}: the
+     viewport less the top bar + sticky day label and the bottom dock/FAB). */
+  function flashNeedsScroll(rect, band) {
+    return rect.top < band.top || rect.bottom > band.bottom;
+  }
+
   /* humanSize(bytes): "<1 KB", "N KB" or "N.N MB". */
   function humanSize(bytes) {
     if (bytes < 1024) return "<1 KB";
@@ -1176,5 +1237,6 @@
     isStoreEmpty, driveBackupName, parseDriveBackupName, keptBackupName,
     pickBackupsToDelete, latestBackup, shouldAutoBackup, relativeBackupTime,
     syncButtonState, humanSize,
+    flashRequest, flashTarget, flashClass, flashNeedsScroll,
   };
 });

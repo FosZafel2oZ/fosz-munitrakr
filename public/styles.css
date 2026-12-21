@@ -586,6 +586,35 @@ button.sum-c:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .rec-day-card .rec + .rec{border-top:1px solid rgba(255,255,255,.06)}
 .rec-rule{margin-top:6px} /* the ↻ badge under the amount (no date line in a day card) */
 
+/* New / edited row flash (v102; app.js playFlash, mockup A option 2).
+   .rec-flash-new: the row opens from zero height (rows below move down),
+   then glows; .rec-flash-glow: the glow only (edits, a debt-dashboard person
+   card, Reduce Motion). The glow is an inset box-shadow on the row itself —
+   aero's gloss is .rec::before and the card-accent stripe .rec::after — over
+   the row's own resting shadow (--flash-base, copied by app.js). app.js sets
+   --flash-h (the row's height), --flash-delay (time for a smooth scroll) and
+   removes the class on animationend. Scroll margins: playFlash's visible band
+   and scrollIntoView keep the row clear of the top bar (+ the sticky day
+   label in a day card) and the bottom dock + FAB (FAB only without a dock). */
+.rec,.dbt-history-row,.dbt-person-card{
+  scroll-margin-top:calc(var(--topbar-h,calc(72px + var(--safe-t))) + 10px);
+  scroll-margin-bottom:calc(88px + var(--safe-b))}
+.rec-day-card .rec{scroll-margin-top:calc(var(--topbar-h,calc(72px + var(--safe-t))) + 46px)}
+body:not(.no-dock) .rec{scroll-margin-bottom:calc(150px + var(--safe-b))}
+@keyframes recFlashOpen{
+  from{max-height:0;opacity:0;padding-top:0;padding-bottom:0}
+  to{max-height:var(--flash-h,160px);opacity:1}}
+@keyframes recFlashGlow{
+  0%,25%{box-shadow:inset 0 0 0 100vmax var(--accent-glow),var(--flash-base,0 0 #0000)}
+  100%{box-shadow:inset 0 0 0 100vmax transparent,var(--flash-base,0 0 #0000)}}
+.rec-flash-new{overflow:hidden;
+  animation:recFlashOpen .38s ease-out var(--flash-delay,0s) backwards,
+    recFlashGlow 1.6s ease-out calc(var(--flash-delay,0s) + .3s) backwards}
+.rec-flash-glow{animation:recFlashGlow 1.6s ease-out var(--flash-delay,0s) backwards}
+@media (prefers-reduced-motion: reduce){
+  .rec-flash-new{animation:recFlashGlow 1.6s ease-out backwards} /* app.js already picks the glow */
+}
+
 /* Card accent — Settings → Theme "Main category colour on records"
    (settings.cardAccent; Off adds none of these classes). --acc-m = the main
    category's colour, --acc-s = the sub's, --acc-edge = the card's surface.

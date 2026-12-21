@@ -2845,3 +2845,83 @@ test("reconcileRenames: a main, a sub and ids literally named __proto__ rename l
   assert.deepEqual(records.map((r) => r.category + "/" + r.subcategory),
     ["Proto1/Lunch", "Food/Proto2", "Trips/Cab", "Food/constructor"]);
 });
+
+/* ============================================================ */
+/* New / edited row flash (v102)                                 */
+/* ============================================================ */
+
+test("flashRequest: cleans ids (strings only, no blanks, de-duplicated)", () => {
+  const f = H.flashRequest(["r1", "", null, 5, "r1", "r2"], "new", "records");
+  assert.deepEqual(f, { ids: ["r1", "r2"], kind: "new", scope: "records", personIds: [] });
+});
+
+test("flashRequest: null when there is nothing to find", () => {
+  assert.equal(H.flashRequest([], "new", "records"), null);
+  assert.equal(H.flashRequest(undefined, "edit", "debts", [""]), null);
+  assert.equal(H.flashRequest(null), null);
+});
+
+test("flashRequest: kind is edit or new, scope is debts or records", () => {
+  assert.equal(H.flashRequest(["a"], "edit", "debts").kind, "edit");
+  assert.equal(H.flashRequest(["a"], "debts").kind, "new");
+  assert.equal(H.flashRequest(["a"], "whatever", "x").scope, "records");
+  assert.equal(H.flashRequest(["a"], "new", "debts").scope, "debts");
+  assert.deepEqual(H.flashRequest(["d1", "d2"], "new", "debts", ["p1", "p1"]).personIds, ["p1"]);
+});
+
+test("flashTarget: MuniTrakr — dashboard Recent or Records page only", () => {
+  const f = H.flashRequest(["r1"], "new", "records");
+  assert.deepEqual(H.flashTarget(f, { scope: "records", view: "dashboard", mode: "finance" }),
+    { list: "dashRecordsList", key: "id", ids: ["r1"], kind: "new" });
+  assert.deepEqual(H.flashTarget(f, { scope: "records", view: "records", mode: "finance" }),
+    { list: "bulkList", key: "id", ids: ["r1"], kind: "new" });
+  for (const view of ["summary", "settings", "catedit"])
+    assert.equal(H.flashTarget(f, { scope: "records", view, mode: "finance" }), null);
+  assert.equal(H.flashTarget(f, { scope: "records", view: "dashboard", mode: "debt" }), null);
+});
+
+test("flashTarget: a consumer of the other scope plays nothing", () => {
+  const rec = H.flashRequest(["r1"], "new", "records");
+  const dbt = H.flashRequest(["d1"], "new", "debts", ["p1"]);
+  assert.equal(H.flashTarget(rec, { scope: "debts", view: "dashboard", mode: "debt" }), null);
+  assert.equal(H.flashTarget(dbt, { scope: "records", view: "dashboard", mode: "finance" }), null);
+  assert.equal(H.flashTarget(null, { scope: "records", view: "dashboard", mode: "finance" }), null);
+});
+
+test("flashTarget: DebtTrakr — person card glows on the dashboard, rows elsewhere", () => {
+  const add = H.flashRequest(["d1", "d2"], "new", "debts", ["p1"]);
+  assert.deepEqual(H.flashTarget(add, { scope: "debts", view: "dashboard", mode: "debt" }),
+    { list: "dbtPersonList", key: "personId", ids: ["p1"], kind: "edit" });
+  assert.deepEqual(H.flashTarget(add, { scope: "debts", view: "person-history", mode: "debt" }),
+    { list: "phList", key: "id", ids: ["d1", "d2"], kind: "new" });
+  const edit = H.flashRequest(["d1"], "edit", "debts", ["p1"]);
+  assert.deepEqual(H.flashTarget(edit, { scope: "debts", view: "debt-records", mode: "debt" }),
+    { list: "dbtRecList", key: "id", ids: ["d1"], kind: "edit" });
+  assert.equal(H.flashTarget(H.flashRequest(["d1"], "new", "debts"),
+    { scope: "debts", view: "dashboard", mode: "debt" }), null); // no person: nothing
+  assert.equal(H.flashTarget(add, { scope: "debts", view: "settings", mode: "debt" }), null);
+  assert.equal(H.flashTarget(add, { scope: "debts", view: "person-history", mode: "finance" }), null);
+});
+
+test("flashTarget: returns copies (the request is not shared)", () => {
+  const f = H.flashRequest(["r1"], "new", "records");
+  const t = H.flashTarget(f, { scope: "records", view: "records", mode: "finance" });
+  t.ids.push("x");
+  assert.deepEqual(f.ids, ["r1"]);
+});
+
+test("flashClass: slide + glow for new, glow only for edits and reduced motion", () => {
+  assert.equal(H.flashClass("new", false), "rec-flash-new");
+  assert.equal(H.flashClass("new", true), "rec-flash-glow");
+  assert.equal(H.flashClass("edit", false), "rec-flash-glow");
+  assert.equal(H.flashClass("edit", true), "rec-flash-glow");
+});
+
+test("flashNeedsScroll: only when the row is not wholly inside the band", () => {
+  const band = { top: 120, bottom: 700 };
+  assert.equal(H.flashNeedsScroll({ top: 130, bottom: 200 }, band), false);
+  assert.equal(H.flashNeedsScroll({ top: 120, bottom: 700 }, band), false);
+  assert.equal(H.flashNeedsScroll({ top: 100, bottom: 170 }, band), true); // under the bar/label
+  assert.equal(H.flashNeedsScroll({ top: 660, bottom: 730 }, band), true); // behind the dock
+  assert.equal(H.flashNeedsScroll({ top: 900, bottom: 970 }, band), true);
+});
