@@ -477,11 +477,77 @@
   /* ---------- labelWords ----------
      The words of a "Recently added" chip label, for measuring the widest one:
      the text trimmed and split on runs of whitespace, empty pieces dropped
-     ("Taxi / Ride" -> ["Taxi", "/", "Ride"]). null / undefined / "" -> [].
-     Pure.
+     ("Taxi / Ride" -> ["Taxi", "/", "Ride"]). Each piece is also broken after
+     a hyphen, en dash, em dash or slash (the character stays on the left:
+     "Eat-out" -> ["Eat-", "out"]) and, when Intl.Segmenter exists, into word
+     segments (Thai gets real word boundaries; punctuation stays with the word
+     before it). null / undefined / "" -> []. Pure.
   */
   function labelWords(text) {
-    return String(text == null ? "" : text).trim().split(/\s+/).filter(Boolean);
+    const out = [];
+    const seg =
+      typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+        ? (() => { try { return new Intl.Segmenter(undefined, { granularity: "word" }); } catch (_e) { return null; } })()
+        : null;
+    String(text == null ? "" : text).trim().split(/\s+/).filter(Boolean).forEach((token) => {
+      // break after a hyphen, en dash, em dash or slash (it stays on the left)
+      const parts = token.match(/[^-\u2013\u2014/]*[-\u2013\u2014/]+|[^-\u2013\u2014/]+/g) || [token];
+      parts.forEach((part) => {
+        if (!seg) return out.push(part);
+        // word segments; punctuation segments stay with the word before them
+        const pieces = [];
+        let lead = "";
+        for (const s of seg.segment(part)) {
+          if (s.isWordLike) pieces.push(lead + s.segment), (lead = "");
+          else if (pieces.length) pieces[pieces.length - 1] += s.segment;
+          else lead += s.segment;
+        }
+        if (lead) pieces.push(lead);
+        pieces.forEach((p) => out.push(p));
+      });
+    });
+    return out;
+  }
+
+  /* ---------- countCategoryUse ----------
+     How many records and recurring rules use a category (and, when `sub` is
+     given and non-blank, that sub-category) of `type`: { records, rules }.
+     Names compare trimmed and case-insensitively. Rules carry `subcategory`
+     like records. Non-array inputs count as empty. Pure.
+  */
+  function countCategoryUse(records, rules, type, category, sub) {
+    const norm = (s) => String(s == null ? "" : s).trim().toLowerCase();
+    const c = norm(category), sb = norm(sub);
+    const n = (list) =>
+      (Array.isArray(list) ? list : []).filter(
+        (r) => r && r.type === type && norm(r.category) === c && (!sb || norm(r.subcategory) === sb)
+      ).length;
+    return { records: n(records), rules: n(rules) };
+  }
+
+  /* ---------- categoryUseMessage ----------
+     The confirm() text for deleting a category (sub === false) or removing a
+     saved sub-category (sub === true), from countCategoryUse's counts:
+       title line, blank line, then what uses it. A zero part is left out
+       ("23 records use it." / "2 recurring rules use it."), singular/plural
+       follows the count ("1 record uses it."). A category in use by nothing
+       says "No records or rules use it." Pure.
+  */
+  function categoryUseMessage(name, counts, sub) {
+    const rc = (counts && counts.records) || 0, ul = (counts && counts.rules) || 0;
+    const title = sub ? `Remove sub-category "${name}"?` : `Delete category "${name}"?`;
+    if (!rc && !ul) return title + "\n\nNo records or rules use it.";
+    const parts = [];
+    if (rc) parts.push(`${rc} ${rc === 1 ? "record" : "records"}`);
+    if (ul) parts.push(`${ul} recurring ${ul === 1 ? "rule" : "rules"}`);
+    const one = rc + ul === 1;
+    const verb = one ? "uses" : "use";
+    const subj = one ? "It" : "They";
+    const keep = one ? "keeps" : "keep";
+    const tail = sub
+      ? `${subj} ${keep} the name "${name}". It's removed when you tap Save.`
+      : `${subj} ${keep} the name "${name}" but ${one ? "loses" : "lose"} its colour and icon.`;
+    return `${title}\n\n${parts.join(" and ")} ${verb} it. ${tail}`;
   }
 
   /* ---------- recentPicks ----------
@@ -495,7 +561,8 @@
        - records of another type are ignored, and so are records made by a
          recurring rule (truthy ruleId) unless the user entered them by hand
          (manual === true — stamped when "Make this recurring" was ticked on
-         Add Record, or on a banner Edit & Confirm)
+         Add Record, on a banner Edit & Confirm, or on a banner Confirm /
+         Confirm all, confirmPending; only the boot auto-confirm stays out)
        - each distinct pick appears once, at its newest occurrence; a main
          pick and a sub pick of one category are different picks
        - a category no longer in `cats` is skipped; a sub no longer under its
@@ -1229,7 +1296,7 @@
     amountInDefault, countNotCounted, applyMarkup, clearConversionFields,
     MAX_AMOUNT, roundCents, checkAmount, tooSmallToConvertError,
     planReconversion, summarizeTotals, summaryAverage, yearsAverage, categoryBreakdown, summaryBreakdown,
-    reconversionMarkupPct, dedupeGetRate, mapLimit, recentPicks, labelSqueeze, labelWords,
+    reconversionMarkupPct, dedupeGetRate, mapLimit, recentPicks, labelSqueeze, labelWords, countCategoryUse, categoryUseMessage,
     recFilterKey, recFilterRows, recFilterToggle, recFilterMatch,
     iconsInUse, categoryDraftError, COLOR_PRESETS,
     normalizeCardAccent, cardAccentParts,

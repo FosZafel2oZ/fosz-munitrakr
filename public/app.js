@@ -6365,6 +6365,12 @@ function catEditSubLabels(s) {
     del: "Remove " + n,
   };
 }
+// Records (all of them, not just the visible range) and recurring rules that
+// use a SAVED category / sub name (countCategoryUse, finance-helpers.js).
+function catUseCounts(type, category, sub) {
+  loadStore();
+  return countCategoryUse(store.records, store.settings.recurring, type, category, sub);
+}
 function renderCatEditSubs() {
   const d = catEdit.draft;
   const box = $("#ceSubs");
@@ -6415,6 +6421,14 @@ function renderCatEditSubs() {
       del.setAttribute("aria-label", lb.del);
     });
     del.addEventListener("click", () => {
+      // A SAVED sub that records or rules still use asks first; one added in
+      // this edit session (no saved counterpart) or an unused one goes quietly.
+      const saved = catEdit && !catEdit.isNew && settings[catEdit.type] && settings[catEdit.type][catEdit.idx];
+      const savedSub = saved && (saved.subs || []).find((x) => x.id === s.id);
+      if (savedSub && typeof countCategoryUse === "function") {
+        const n = catUseCounts(catEdit.type, saved.name, savedSub.name);
+        if (n.records + n.rules > 0 && !confirm(categoryUseMessage(savedSub.name, n, true))) return;
+      }
       d.subs.splice(d.subs.indexOf(s), 1);
       setCatEditMsg("");
       renderCatEditSubs();
@@ -6485,7 +6499,12 @@ async function deleteCatEdit() {
   const { type, idx } = catEdit;
   const list = settings[type] || [];
   const cat = list[idx];
-  if (!cat || !confirm(`Delete category "${cat.name}"?`)) return;
+  if (!cat) return;
+  const msg =
+    typeof countCategoryUse === "function" // older cached helpers: plain wording
+      ? categoryUseMessage(cat.name, catUseCounts(type, cat.name))
+      : `Delete category "${cat.name}"?`;
+  if (!confirm(msg)) return;
   setCatEditMsg("");
   _catEditBusy = true;
   let ok = false;
@@ -7717,6 +7736,9 @@ async function confirmPending(p, flashed) {
     let rule = store.settings.recurring.find((r) => r.id === p.ruleId);
     if (!recPendingStillDue(rule, p, pendingConfirmations)) return dropPending(p);
     const rec = buildRecordFromRule(rule, p.dueDate);
+    // A tapped Confirm / Confirm all counts as "recently added" (recentPicks);
+    // only the boot auto-confirm (processRecurring) stays out.
+    rec.manual = true;
     try { await attachConversion(rec); } catch (_e) { rec.rateUnavailable = true; }
     if (storeGeneration !== gen) return false; // restored meanwhile: write nothing
     loadStore();
@@ -7897,6 +7919,9 @@ function setRecRecurringSection(record) {
       // Tell the save handler to treat this as a "recreate" (clears the dead
       // ruleId so createRuleFromAddRecord can stamp the new one).
       togglWrap.dataset.recreateForRuleless = "1";
+      // Duplicate would silently drop the recreate: hidden for the rest of
+      // this editor session (openModal shows it again on the next open).
+      $("#duplicateBtn").classList.add("hidden");
     };
 
     const dismissBtn = document.getElementById("recRecurringOrphanDismiss");

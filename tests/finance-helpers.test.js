@@ -2171,6 +2171,97 @@ test("labelWords: empty, blank or missing text gives no words", () => {
   assert.deepEqual(H.labelWords(undefined), []);
 });
 
+function withSegmenter(stub, fn) {
+  const had = Object.prototype.hasOwnProperty.call(Intl, "Segmenter");
+  const orig = Intl.Segmenter;
+  Intl.Segmenter = stub;
+  try { fn(); } finally { if (had) Intl.Segmenter = orig; else delete Intl.Segmenter; }
+}
+
+test("labelWords (no Intl.Segmenter): breaks after hyphen, dashes and slash, char stays left", () => {
+  withSegmenter(undefined, () => {
+    assert.deepEqual(H.labelWords("Eat-out"), ["Eat-", "out"]);
+    assert.deepEqual(H.labelWords("Food/Drink"), ["Food/", "Drink"]);
+    assert.deepEqual(H.labelWords("a\u2013b\u2014c"), ["a\u2013", "b\u2014", "c"]);
+    assert.deepEqual(H.labelWords("Eating out"), ["Eating", "out"]);
+    assert.deepEqual(H.labelWords("Taxi / Ride"), ["Taxi", "/", "Ride"]);
+    assert.deepEqual(H.labelWords("-x"), ["-", "x"]);
+  });
+});
+
+test("labelWords (no Intl.Segmenter): Thai stays one piece", () => {
+  withSegmenter(undefined, () => {
+    assert.deepEqual(H.labelWords("ค่าอาหารกลางวัน"), ["ค่าอาหารกลางวัน"]);
+  });
+});
+
+test("labelWords (stubbed Intl.Segmenter): word segments, punctuation stays left", () => {
+  function Stub() {}
+  Stub.prototype.segment = function (s) {
+    // split "foobar" into "foo" + "bar", and "!" is not word-like
+    const out = [];
+    s.replace(/foo|bar|!|[^fobar!]+/g, (m) => out.push({ segment: m, isWordLike: m !== "!" }));
+    return out;
+  };
+  withSegmenter(Stub, () => {
+    assert.deepEqual(H.labelWords("foobar"), ["foo", "bar"]);
+    assert.deepEqual(H.labelWords("foo!bar"), ["foo!", "bar"]);
+    assert.deepEqual(H.labelWords("x foobar"), ["x", "foo", "bar"]);
+  });
+});
+
+test("labelWords (real Intl.Segmenter): Thai splits into words, plain text unchanged", () => {
+  if (typeof Intl.Segmenter !== "function") return;
+  const w = H.labelWords("ค่าอาหารกลางวัน");
+  assert.ok(w.length > 1);
+  assert.equal(w.join(""), "ค่าอาหารกลางวัน");
+  assert.deepEqual(H.labelWords("Eating out"), ["Eating", "out"]);
+  assert.deepEqual(H.labelWords("Eat-out"), ["Eat-", "out"]);
+});
+
+test("countCategoryUse: counts records and rules by type + category, trimmed, case-insensitive", () => {
+  const recs = [
+    { type: "expense", category: "Food", subcategory: "Coffee" },
+    { type: "expense", category: " food ", subcategory: "" },
+    { type: "investment", category: "Food" },
+    { type: "expense", category: "Rent" },
+    null,
+  ];
+  const rules = [{ type: "expense", category: "FOOD", subcategory: "coffee " }, { type: "expense", category: "Rent" }];
+  assert.deepEqual(H.countCategoryUse(recs, rules, "expense", "Food"), { records: 2, rules: 1 });
+  assert.deepEqual(H.countCategoryUse(recs, rules, "expense", "Food", "Coffee"), { records: 1, rules: 1 });
+  assert.deepEqual(H.countCategoryUse(recs, rules, "expense", "Gifts"), { records: 0, rules: 0 });
+  assert.deepEqual(H.countCategoryUse(undefined, undefined, "expense", "Food"), { records: 0, rules: 0 });
+});
+
+test("categoryUseMessage: exact wording, plural, singular, zero parts omitted", () => {
+  assert.equal(
+    H.categoryUseMessage("Food", { records: 23, rules: 2 }),
+    'Delete category "Food"?\n\n23 records and 2 recurring rules use it. They keep the name "Food" but lose its colour and icon.'
+  );
+  assert.equal(
+    H.categoryUseMessage("Food", { records: 23, rules: 0 }),
+    'Delete category "Food"?\n\n23 records use it. They keep the name "Food" but lose its colour and icon.'
+  );
+  assert.equal(
+    H.categoryUseMessage("Food", { records: 0, rules: 2 }),
+    'Delete category "Food"?\n\n2 recurring rules use it. They keep the name "Food" but lose its colour and icon.'
+  );
+  assert.equal(
+    H.categoryUseMessage("Food", { records: 1, rules: 0 }),
+    'Delete category "Food"?\n\n1 record uses it. It keeps the name "Food" but loses its colour and icon.'
+  );
+  assert.equal(
+    H.categoryUseMessage("Food", { records: 1, rules: 1 }),
+    'Delete category "Food"?\n\n1 record and 1 recurring rule use it. They keep the name "Food" but lose its colour and icon.'
+  );
+  assert.equal(H.categoryUseMessage("Gifts", { records: 0, rules: 0 }), 'Delete category "Gifts"?\n\nNo records or rules use it.');
+  assert.equal(
+    H.categoryUseMessage("Drinks", { records: 9, rules: 0 }, true),
+    'Remove sub-category "Drinks"?\n\n9 records use it. They keep the name "Drinks". It\'s removed when you tap Save.'
+  );
+});
+
 /* ============================================================ */
 /* Records filter: recFilterKey / recFilterRows / recFilterToggle / recFilterMatch */
 /* ============================================================ */
