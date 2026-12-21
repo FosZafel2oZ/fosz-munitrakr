@@ -602,3 +602,37 @@ test("statementModel: equal date and createdAt rows come out in id order", () =>
   const m = C.statementModel({ debts, personName: "Boat", userName: "Bill", defaultCurrency: "THB", balanceAfter: 6, language: "en" });
   assert.deepEqual(m.rows.map((r) => r.notesText), ["A", "M", "Z"]);
 });
+
+// Fake 2D context for wrapTerms: every character is 12px wide.
+const fakeCtx = { measureText: (s) => ({ width: String(s).length * 12 }) };
+
+test("wrapTerms: a 30-record mixed equation keeps every term (no line limit, no …)", () => {
+  const debts = Array.from({ length: 30 }, (_, i) => ({
+    id: "d" + i,
+    type: i % 3 === 0 ? "paid-back" : "lend",
+    amount: 1000 + i * 37.25,
+    currency: "THB",
+    date: "2026-11-" + String(i + 1).padStart(2, "0"),
+  }));
+  const m = stmt({ debts, balanceAfter: 0 });
+  const eq = m.subtotalMathText;
+  assert.equal(eq.split(/ (?=[+−] )/).length, 30);
+  assert.ok(eq.includes(" − "), "mixed selection has minus terms");
+  const maxW = 560;
+  const lines = C.wrapTerms(fakeCtx, eq, maxW);
+  assert.ok(lines.length > 3, "more than the old 3-line cap: " + lines.length);
+  assert.equal(lines.join(" "), eq);
+  lines.forEach((ln, i) => {
+    assert.ok(!ln.includes("…"), "no ellipsis on line " + i);
+    assert.ok(ln.length * 12 <= maxW, "line " + i + " fits");
+    if (i > 0) assert.ok(/^[+−] /.test(ln), "continuation starts with its operator: " + ln);
+  });
+});
+
+test("wrapTerms: a single term wider than the column is still clipped", () => {
+  const lines = C.wrapTerms(fakeCtx, "123,456,789.00 + 5", 120);
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].endsWith("…"));
+  assert.ok(lines[0].length * 12 <= 120);
+  assert.equal(lines[1], "+ 5");
+});

@@ -415,28 +415,22 @@
     return lines;
   }
 
-  // Wraps an equation ("1,200 + 399.50 − 500") into at most maxLines, breaking
-  // only between terms: a continuation line starts with its operator
-  // ("− 500"), so a number is never split from its sign or cut in half. If
-  // terms remain, the last line ends in " …" after the last whole term that
-  // fits. (wrapText would break at any space and clip mid-number.)
+  // Wraps an equation ("1,200 + 399.50 − 500") onto as many lines as it
+  // needs (no line limit since v102, so every term shows), breaking only
+  // between terms: a continuation line starts with its operator ("− 500"), so
+  // a number is never split from its sign or cut in half. (wrapText would
+  // break at any space and clip mid-number.) Pure apart from
+  // ctx.measureText, so Node tests pass a fake ctx.
   // ctx.font must already be set.
-  function wrapTerms(ctx, str, maxW, maxLines) {
+  function wrapTerms(ctx, str, maxW) {
     const terms = String(str).split(/ (?=[+−] )/);
     const fits = (s) => ctx.measureText(s).width <= maxW;
     const lines = [];
     let i = 0;
-    while (i < terms.length && lines.length < maxLines) {
+    while (i < terms.length) {
       let line = terms[i++];
       while (i < terms.length && fits(line + " " + terms[i])) line += " " + terms[i++];
       lines.push(line);
-    }
-    if (i < terms.length) {
-      // Rebuild the last line from its terms, dropping whole terms from the
-      // end until "<terms> …" fits.
-      const last = lines[lines.length - 1].split(/ (?=[+−] )/);
-      while (last.length > 1 && !fits(last.join(" ") + " …")) last.pop();
-      lines[lines.length - 1] = last.join(" ") + " …";
     }
     // A single term wider than the column (not reachable with real amounts)
     // still never runs under the net.
@@ -660,9 +654,9 @@
   // line advance and the gap from a row's kind line down to its first note
   // line, so a row's reserved height and its drawn content always agree.
   const ROW_PAD = 22, ROW_DATE_W = 104, ROW_GAP = 24, ROW_LINE = 34, ROW_NOTE_MAX_LINES = 2;
-  // The subtotal row grows by one SUBTOTAL_MATH_LINE per equation line, up to
-  // SUBTOTAL_MATH_MAX_LINES.
-  const SUBTOTAL_H = 72, SUBTOTAL_MATH_LINE = 32, SUBTOTAL_MATH_MAX_LINES = 3;
+  // The subtotal row grows by one SUBTOTAL_MATH_LINE per equation line (no
+  // line limit; the STATEMENT_TOO_TALL guard still bounds the whole image).
+  const SUBTOTAL_H = 72, SUBTOTAL_MATH_LINE = 32;
 
   // Draws the multi-record statement and resolves with a PNG Blob.
   // opts: { debts, person: {name, color}, personIconSvg, balanceAfter,
@@ -718,7 +712,7 @@
       subX = rowsRightEdge - subW - subCurW;
       if (m.subtotalMathText) {
         measure.font = FONT(500, 22);
-        mathLines = wrapTerms(measure, m.subtotalMathText, subX - ROW_GAP - rowsPadX, SUBTOTAL_MATH_MAX_LINES);
+        mathLines = wrapTerms(measure, m.subtotalMathText, subX - ROW_GAP - rowsPadX);
       }
     }
     const subtotalH = m.subtotalText ? SUBTOTAL_H + mathLines.length * SUBTOTAL_MATH_LINE : 0;
@@ -884,15 +878,16 @@
       ctx.fillText(m.subtotalLabel, rowsPadX, rowY + SUBTOTAL_H / 2);
 
       // subW / subCurW / subX / mathLines come from the measuring pass.
-      // The net sits vertically centred on the whole (possibly taller) row.
+      // The net sits level with the label line (v102), not centred on the
+      // whole row, so it stays beside the label however long the equation is.
       ctx.fillStyle = m.subtotalDirection === "out" ? P.out
         : m.subtotalDirection === "in" ? P.in : P.text;
       ctx.font = FONT(800, 32);
-      ctx.fillText(m.subtotalText, subX, rowY + subtotalH / 2);
+      ctx.fillText(m.subtotalText, subX, rowY + SUBTOTAL_H / 2);
       if (m.totalCurrency) {
         ctx.font = FONT(700, 22);
         ctx.fillStyle = P.muted;
-        ctx.fillText(m.totalCurrency, subX + subW + 8, rowY + subtotalH / 2 + 2);
+        ctx.fillText(m.totalCurrency, subX + subW + 8, rowY + SUBTOTAL_H / 2 + 2);
       }
 
       // The equation's wrapped lines (term-boundary breaks, ROW_GAP short of
@@ -915,5 +910,5 @@
     return await new Promise((resolve) => canvas.toBlob((b) => resolve(b), "image/png"));
   }
 
-  return { debtCardModel, statementModel, renderDebtCard, renderStatementCard };
+  return { debtCardModel, statementModel, renderDebtCard, renderStatementCard, wrapTerms };
 });
