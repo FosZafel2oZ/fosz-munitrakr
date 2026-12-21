@@ -1282,6 +1282,62 @@
     return rect.top < band.top || rect.bottom > band.bottom;
   }
 
+  /* ---------- Sheet and drag-handle accessibility (v102) ----------
+     The pure parts of app.js's sheet focus handling (the a11y section next
+     to syncModalLock) and makeDraggable's arrow keys. */
+  /* focusTrapStep(count, current, shift): the index Tab (shift = Shift+Tab)
+     moves to among a sheet's `count` focusable controls when `current` is
+     focused (-1 = the sheet container itself, or focus is outside the
+     sheet): one step, wrapping at both ends; from -1, Tab goes to the first
+     and Shift+Tab to the last. -1 when the sheet has nothing to focus (focus
+     stays on the container). */
+  function focusTrapStep(count, current, shift) {
+    if (!(count > 0)) return -1;
+    if (!(current >= 0 && current < count)) return shift ? count - 1 : 0;
+    return shift ? (current - 1 + count) % count : (current + 1) % count;
+  }
+  /* topSheetIndex(sheets): sheets = [{ open, z }] in page order → the index
+     of the open one drawn on top (highest z; equal z → the later one, as
+     the browser paints it), or -1 when none is open. */
+  function topSheetIndex(sheets) {
+    let best = -1;
+    (sheets || []).forEach((s, i) => {
+      if (!s || !s.open) return;
+      if (best < 0 || (Number(s.z) || 0) >= (Number(sheets[best].z) || 0)) best = i;
+    });
+    return best;
+  }
+  /* reorderStep(index, length, key): where ArrowUp / ArrowDown moves the item
+     at `index` of a `length`-long list — one place, never past either end;
+     any other key, or an index outside the list, returns `index` (no move). */
+  function reorderStep(index, length, key) {
+    const d = key === "ArrowUp" ? -1 : key === "ArrowDown" ? 1 : 0;
+    if (!d || !(index >= 0 && index < length)) return index;
+    const j = index + d;
+    return j < 0 || j >= length ? index : j;
+  }
+  /* moveItem(arr, from, to): moves arr[from] to position `to` in place (the
+     others keep their order) and returns arr; out-of-range → unchanged. */
+  function moveItem(arr, from, to) {
+    if (!Array.isArray(arr) || !(from >= 0 && from < arr.length) || !(to >= 0 && to < arr.length))
+      return arr;
+    const [it] = arr.splice(from, 1);
+    arr.splice(to, 0, it);
+    return arr;
+  }
+  /* isTextEntry(tagName, type, contentEditable): true for a field that brings
+     up the phone's keyboard or a picker when focused (text-like inputs,
+     date/number inputs, textarea, select, contenteditable) — app.js never
+     moves focus into one of these by itself after a tap. */
+  const NON_TEXT_INPUTS = ["button", "submit", "reset", "checkbox", "radio", "range", "color", "file", "image", "hidden"];
+  function isTextEntry(tagName, type, contentEditable) {
+    if (contentEditable) return true;
+    const tag = String(tagName || "").toUpperCase();
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag !== "INPUT") return false;
+    return !NON_TEXT_INPUTS.includes(String(type || "text").toLowerCase());
+  }
+
   /* humanSize(bytes): "<1 KB", "N KB" or "N.N MB". */
   function humanSize(bytes) {
     if (bytes < 1024) return "<1 KB";
@@ -1305,5 +1361,6 @@
     pickBackupsToDelete, latestBackup, shouldAutoBackup, relativeBackupTime,
     syncButtonState, humanSize,
     flashRequest, flashTarget, flashClass, flashNeedsScroll,
+    focusTrapStep, topSheetIndex, reorderStep, moveItem, isTextEntry,
   };
 });

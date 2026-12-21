@@ -3016,3 +3016,91 @@ test("flashNeedsScroll: only when the row is not wholly inside the band", () => 
   assert.equal(H.flashNeedsScroll({ top: 660, bottom: 730 }, band), true); // behind the dock
   assert.equal(H.flashNeedsScroll({ top: 900, bottom: 970 }, band), true);
 });
+
+/* ---------- Sheet and drag-handle accessibility (v102) ---------- */
+
+test("focusTrapStep: wraps at both ends, enters from outside, -1 when nothing to focus", () => {
+  assert.equal(H.focusTrapStep(3, 0, false), 1);
+  assert.equal(H.focusTrapStep(3, 2, false), 0); // last → first
+  assert.equal(H.focusTrapStep(3, 0, true), 2);  // first → last
+  assert.equal(H.focusTrapStep(3, 1, true), 0);
+  assert.equal(H.focusTrapStep(3, -1, false), 0); // container / outside → first
+  assert.equal(H.focusTrapStep(3, -1, true), 2);  // container / outside → last
+  assert.equal(H.focusTrapStep(3, 7, false), 0);
+  assert.equal(H.focusTrapStep(1, 0, false), 0);
+  assert.equal(H.focusTrapStep(1, 0, true), 0);
+  assert.equal(H.focusTrapStep(0, -1, false), -1);
+  assert.equal(H.focusTrapStep(0, -1, true), -1);
+});
+
+test("topSheetIndex: the open sheet with the highest z, later in the page wins ties", () => {
+  assert.equal(H.topSheetIndex([]), -1);
+  assert.equal(H.topSheetIndex([{ open: false, z: 20 }, { open: false, z: 20 }]), -1);
+  assert.equal(H.topSheetIndex([{ open: true, z: 20 }, { open: false, z: 20 }]), 0);
+  assert.equal(H.topSheetIndex([{ open: true, z: 20 }, { open: true, z: 20 }]), 1);
+  assert.equal(H.topSheetIndex([{ open: true, z: 30 }, { open: true, z: 20 }]), 0);
+  assert.equal(H.topSheetIndex([{ open: true, z: 20 }, { open: true, z: 20 }, { open: false, z: 99 }]), 1);
+  assert.equal(H.topSheetIndex([{ open: true }, null, { open: true }]), 2); // missing z = 0
+});
+
+test("reorderStep: ArrowUp/ArrowDown move one place and stop at the ends", () => {
+  assert.equal(H.reorderStep(2, 5, "ArrowUp"), 1);
+  assert.equal(H.reorderStep(2, 5, "ArrowDown"), 3);
+  assert.equal(H.reorderStep(0, 5, "ArrowUp"), 0);
+  assert.equal(H.reorderStep(4, 5, "ArrowDown"), 4);
+  assert.equal(H.reorderStep(2, 5, "ArrowLeft"), 2);
+  assert.equal(H.reorderStep(2, 5, "Enter"), 2);
+  assert.equal(H.reorderStep(-1, 5, "ArrowDown"), -1); // not in the list: no move
+  assert.equal(H.reorderStep(0, 1, "ArrowDown"), 0);
+});
+
+test("moveItem: moves one item in place, keeping the others in order", () => {
+  const a = ["A", "B", "C", "D"];
+  assert.equal(H.moveItem(a, 1, 2), a);
+  assert.deepEqual(a, ["A", "C", "B", "D"]);
+  H.moveItem(a, 3, 0);
+  assert.deepEqual(a, ["D", "A", "C", "B"]);
+  H.moveItem(a, 2, 2);
+  assert.deepEqual(a, ["D", "A", "C", "B"]);
+  H.moveItem(a, 9, 0); // out of range: unchanged
+  assert.deepEqual(a, ["D", "A", "C", "B"]);
+});
+
+test("isTextEntry: fields that bring up the phone keyboard or a picker", () => {
+  assert.equal(H.isTextEntry("INPUT", "text"), true);
+  assert.equal(H.isTextEntry("input", ""), true); // no type = text
+  assert.equal(H.isTextEntry("INPUT", "number"), true);
+  assert.equal(H.isTextEntry("INPUT", "date"), true);
+  assert.equal(H.isTextEntry("TEXTAREA", ""), true);
+  assert.equal(H.isTextEntry("SELECT", ""), true);
+  assert.equal(H.isTextEntry("DIV", "", true), true); // contenteditable
+  ["button", "submit", "reset", "checkbox", "radio", "range", "color", "file", "image", "hidden"]
+    .forEach((t) => assert.equal(H.isTextEntry("INPUT", t), false, t));
+  assert.equal(H.isTextEntry("BUTTON", "button"), false);
+  assert.equal(H.isTextEntry("DIV", ""), false);
+});
+
+test("index.html: every sheet is a labelled, focusable dialog with one Escape control", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const html = fs.readFileSync(path.join(__dirname, "../public/index.html"), "utf8");
+  const overlays = html.split('class="modal-overlay').slice(1);
+  assert.equal(overlays.length, 13);
+  overlays.forEach((chunk) => {
+    const body = chunk.split('class="modal-overlay')[0];
+    const card = /<div class="modal[^"]*"([^>]*)>/.exec(body);
+    assert.ok(card, "has a .modal card");
+    const attrs = card[1];
+    assert.match(attrs, /role="dialog"/);
+    assert.match(attrs, /aria-modal="true"/);
+    assert.match(attrs, /tabindex="-1"/);
+    const lab = /aria-labelledby="([^"]+)"/.exec(attrs);
+    assert.ok(lab, "aria-labelledby");
+    assert.match(body, new RegExp('<h3 id="' + lab[1] + '"'), lab[1] + " is the sheet's title");
+    const closers = body.match(/<button[^>]*data-sheet-close[^>]*>/g) || [];
+    assert.equal(closers.length, 1, "one data-sheet-close in " + lab[1]);
+  });
+  // Icon-only ✕ buttons all have an accessible name.
+  (html.match(/<button[^>]*>✕<\/button>/g) || []).forEach((b) =>
+    assert.match(b, /aria-label="[^"]+"/, b));
+});

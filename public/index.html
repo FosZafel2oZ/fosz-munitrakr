@@ -642,10 +642,10 @@
 
 <!-- RECORD MODAL -->
 <div id="modal" class="modal-overlay hidden">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
     <div class="modal-head">
       <h3 id="modalTitle">Add New Record</h3>
-      <button class="ghost-btn" id="modalClose">✕</button>
+      <button class="ghost-btn" id="modalClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <form id="recordForm" novalidate>
       <div class="type-toggle">
@@ -846,10 +846,10 @@
 
 <!-- BULK EDIT MODAL -->
 <div id="bulkModal" class="modal-overlay hidden">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="bulkModalTitle" tabindex="-1">
     <div class="modal-head">
       <h3 id="bulkModalTitle">Change category</h3>
-      <button class="ghost-btn" id="bulkModalClose">✕</button>
+      <button class="ghost-btn" id="bulkModalClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <div class="field">
       <span class="lbl">Category *</span>
@@ -884,10 +884,10 @@
 
 <!-- RULE EDITOR MODAL -->
 <div id="ruleModal" class="modal-overlay hidden">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ruleModalTitle" tabindex="-1">
     <div class="modal-head">
       <h3 id="ruleModalTitle">New recurring rule</h3>
-      <button class="ghost-btn" id="ruleModalClose">✕</button>
+      <button class="ghost-btn" id="ruleModalClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <form id="ruleForm" onsubmit="return false">
 
@@ -990,10 +990,10 @@
 
 <!-- FLOODGATE MODAL — confirm past backfill on new rule save -->
 <div id="floodgateModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="floodgateTitle" tabindex="-1">
     <div class="modal-head">
-      <h3>Backfill past records?</h3>
-      <button type="button" class="ghost-btn" id="floodgateClose" aria-label="Cancel">✕</button>
+      <h3 id="floodgateTitle">Backfill past records?</h3>
+      <button type="button" class="ghost-btn" id="floodgateClose" aria-label="Cancel" data-sheet-close>✕</button>
     </div>
     <p id="floodgateBody" class="floodgate-body">
       This rule has a start date in the past. It will create
@@ -1008,10 +1008,10 @@
 
 <!-- Default currency changed with items left not counted → offer to convert them -->
 <div id="convertModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="convertTitle" tabindex="-1">
     <div class="modal-head">
       <h3 id="convertTitle">Convert old records?</h3>
-      <button type="button" class="ghost-btn" id="convertClose" aria-label="Not now">✕</button>
+      <button type="button" class="ghost-btn" id="convertClose" aria-label="Not now" data-sheet-close>✕</button>
     </div>
     <p id="convertBody" class="floodgate-body"></p>
     <div id="convertModalMsg" class="form-error" role="status"></div>
@@ -1024,9 +1024,10 @@
 
 <!-- Google Drive connect check (openDriveCheck): Drive already has backups →
      Restore from Drive / Upload from this phone / Cancel. No ✕ and no backdrop
-     close: one of the three must be chosen (spec §5.5). -->
+     close: one of the three must be chosen (spec §5.5); Escape is Cancel
+     (data-sheet-close, see the sheet a11y section in app.js). -->
 <div id="driveCheckModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="driveCheckTitle">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="driveCheckTitle" tabindex="-1">
     <div class="modal-head">
       <h3 id="driveCheckTitle">Restore your backup?</h3>
     </div>
@@ -1038,17 +1039,17 @@
         Restore from Drive
       </button>
       <button type="button" class="btn-secondary" id="driveCheckUpload">Upload from this phone</button>
-      <button type="button" class="btn-secondary" id="driveCheckCancel">Cancel</button>
+      <button type="button" class="btn-secondary" id="driveCheckCancel" data-sheet-close>Cancel</button>
     </div>
   </div>
 </div>
 
 <!-- Restore from Google Drive (openDriveRestore): the folder's backups, newest first -->
 <div id="driveRestoreModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="driveRestoreTitle">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="driveRestoreTitle" tabindex="-1">
     <div class="modal-head">
       <h3 id="driveRestoreTitle">Restore from Google Drive</h3>
-      <button type="button" class="ghost-btn" id="driveRestoreClose" aria-label="Close">✕</button>
+      <button type="button" class="ghost-btn" id="driveRestoreClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <div class="muted drv-pick-hint">Pick a day. This replaces all data on this phone.</div>
     <div id="driveRestoreList" class="drv-list"></div>
@@ -1059,10 +1060,10 @@
 
 <!-- Person icon-picker modal (used by Settings → People AND by the Add Debt mini-form) -->
 <div id="personIconModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="personIconTitle" tabindex="-1">
     <div class="modal-head">
-      <h3>Choose icon</h3>
-      <button type="button" class="ghost-btn" id="personIconClose">✕</button>
+      <h3 id="personIconTitle">Choose icon</h3>
+      <button type="button" class="ghost-btn" id="personIconClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <div id="personIconGrid" class="icon-grid"></div>
   </div>
@@ -1070,10 +1071,10 @@
 
 <!-- Category icon-picker modal (openCatIconPicker): the 12 ICON_GROUPS, dot on icons already in use -->
 <div id="catIconModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="catIconTitle" tabindex="-1">
     <div class="modal-head">
-      <h3>Choose icon</h3>
-      <button type="button" class="ghost-btn" id="catIconClose">✕</button>
+      <h3 id="catIconTitle">Choose icon</h3>
+      <button type="button" class="ghost-btn" id="catIconClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <div id="catIconNote" class="icon-note hidden"><i class="in-use-dot"></i>already in use — can still be picked</div>
     <div id="catIconGrid"></div>
@@ -1082,10 +1083,10 @@
 
 <!-- Colour sheet (openColorSheet): 18 presets + a "+" for any other colour -->
 <div id="colorSheetModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="colorSheetTitle" tabindex="-1">
     <div class="modal-head">
-      <h3>Choose colour</h3>
-      <button type="button" class="ghost-btn" id="colorSheetClose">✕</button>
+      <h3 id="colorSheetTitle">Choose colour</h3>
+      <button type="button" class="ghost-btn" id="colorSheetClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <div id="colorSheetGrid" class="color-grid"></div>
   </div>
@@ -1093,10 +1094,10 @@
 
 <!-- Summary breakdown pop-up (openSumDetail): a tapped period's spent / invested by category -->
 <div id="sumDetailModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="sumDetailTitle">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="sumDetailTitle" tabindex="-1">
     <div class="modal-head">
       <h3 id="sumDetailTitle"></h3>
-      <button type="button" class="ghost-btn" id="sumDetailClose" aria-label="Close">✕</button>
+      <button type="button" class="ghost-btn" id="sumDetailClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <div id="sumDetailTotal" class="sd-total"></div>
     <div id="sumDetailList" class="sd-list"></div>
@@ -1105,10 +1106,10 @@
 
 <!-- ADD DEBT MODAL -->
 <div id="debtModal" class="modal-overlay hidden">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="debtModalTitle" tabindex="-1">
     <div class="modal-head">
       <h3 id="debtModalTitle">Add Debt</h3>
-      <button type="button" class="ghost-btn" id="debtModalClose">✕</button>
+      <button type="button" class="ghost-btn" id="debtModalClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <form id="debtForm" onsubmit="return false">
 
@@ -1167,10 +1168,10 @@
 </div>
 
 <div id="debtSplitModal" class="modal-overlay hidden">
-  <div class="modal modal-narrow">
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="debtSplitTitle" tabindex="-1">
     <div class="modal-head">
-      <h3>Split into 2 records?</h3>
-      <button type="button" class="ghost-btn" id="debtSplitClose">✕</button>
+      <h3 id="debtSplitTitle">Split into 2 records?</h3>
+      <button type="button" class="ghost-btn" id="debtSplitClose" aria-label="Close" data-sheet-close>✕</button>
     </div>
     <p id="debtSplitMsg" class="floodgate-body"></p>
     <div id="debtSplitPreview" class="dbt-split-preview"></div>

@@ -687,6 +687,12 @@ body.theme-aero .rec-badge{right:-7px;bottom:-7px} /* aero's tile has a 1px bord
   max-height:92dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;
   touch-action:pan-y;overscroll-behavior:contain;animation:slideUp .25s ease}
 body.modal-open{overflow:hidden}
+/* A sheet takes focus itself when it opens (tabindex="-1", never an input:
+   no iPhone keyboard) — no ring on the whole card. .a11y-quiet: focus that
+   app.js puts back on the opener after a tap (removed on blur / next key),
+   so a touch never shows a new ring; keyboard users keep theirs. */
+.modal:focus{outline:none}
+.a11y-quiet:focus{outline:none}
 @keyframes slideUp{from{transform:translateY(40px);opacity:.5}to{transform:none;opacity:1}}
 @media(min-width:640px){
   .modal-overlay{align-items:center}

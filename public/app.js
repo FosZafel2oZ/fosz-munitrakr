@@ -3725,13 +3725,59 @@ function syncDraftsFromSettings() {
 
 /* ---- Generic touch-friendly drag reorder ----
    Reorders `arr` (array of items) to match the on-screen order of rows
-   carrying data-idx, then calls render() to repaint with fresh indices. */
+   carrying data-idx, then calls render() to repaint with fresh indices.
+   Keyboard (v102): ArrowUp / ArrowDown on a focused handle move its row one
+   place (reorderStep) through the same `arr` update and render() — so the
+   category list saves it with saveCatOrder like a drop — then, once render()
+   (or the promise it returns) is done, focus goes to the moved item's handle
+   (found by its aria-label "Reorder <name>"; on a failed save the list is
+   back in the saved order and it is found there). Further arrow presses on
+   the list wait until that render is done. */
+const _reorderBusy = new WeakSet(); // containers whose keyboard move is still rendering
+function focusMovedHandle(container, rowSel, handleSel, to, label) {
+  const hs = [...container.querySelectorAll(handleSel)].filter((x) => {
+    const r = x.closest(rowSel);
+    return r && r.parentElement === container;
+  });
+  let t = hs[to];
+  if (!t || t.getAttribute("aria-label") !== label)
+    t = hs.find((x) => x.getAttribute("aria-label") === label) || hs[to];
+  if (t) t.focus();
+}
 function makeDraggable(container, rowSel, handleSel, arr, render) {
   const rows = () =>
     [...container.children].filter((c) => c.matches && c.matches(rowSel));
   container.querySelectorAll(handleSel).forEach((h) => {
     const row = h.closest(rowSel);
     if (!row || row.parentElement !== container) return;
+    h.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (typeof reorderStep !== "function") return; // older cached finance-helpers.js
+      e.preventDefault(); // no page scroll
+      if (_reorderBusy.has(container)) return;
+      const list = rows();
+      const from = list.indexOf(row);
+      const to = reorderStep(from, list.length, e.key);
+      if (to === from) return;
+      const label = h.getAttribute("aria-label");
+      const order = moveItem(list.map((r) => arr[+r.dataset.idx]), from, to);
+      arr.length = 0;
+      arr.push(...order);
+      _reorderBusy.add(container);
+      const done = () => {
+        _reorderBusy.delete(container);
+        focusMovedHandle(container, rowSel, handleSel, to, label);
+      };
+      let r;
+      try {
+        r = render();
+      } catch (err) {
+        _reorderBusy.delete(container);
+        throw err;
+      }
+      Promise.resolve(r).then(done, done);
+    });
     h.style.touchAction = "none";
     h.addEventListener("pointerdown", (e) => {
       e.preventDefault();
@@ -3783,10 +3829,10 @@ function renderCurManager() {
     row.className = "cur-row";
     row.dataset.idx = i;
     row.innerHTML =
-      `<button type="button" class="drag-handle cur-drag" aria-label="Reorder">⠿</button>` +
+      `<button type="button" class="drag-handle cur-drag" aria-label="Reorder ${escapeHtml(code)}">⠿</button>` +
       `<span class="cur-code">${escapeHtml(code)}</span>` +
       `<span class="cur-tag ok">auto-convert</span>` +
-      `<button type="button" class="cat-del cur-del"${
+      `<button type="button" class="cat-del cur-del" aria-label="Remove ${escapeHtml(code)}"${
         isDef ? " disabled title='Default currency'" : ""
       }>✕</button>`;
     if (!isDef)
@@ -3914,6 +3960,185 @@ function syncModalLock() {
     !$("#bulkModal").classList.contains("hidden");
   document.body.classList.toggle("modal-open", open);
 }
+
+/* ---- Sheet accessibility (v102) ----
+   One place for every sheet (`.modal-overlay > .modal[role=dialog]`): a
+   MutationObserver watches each overlay's `hidden` class, so all the open /
+   close functions (openModal, openRuleEditor, askFloodgate, closeOverlay …)
+   are covered without changes, whatever path un-hides or hides a sheet.
+   - Open: focus moves to the sheet's `.modal` itself (tabindex="-1"), never
+     to an input, so the iPhone keyboard doesn't pop up. The opener
+     (sheetOpenerNow: the focused control, else the control tapped / clicked
+     within the last second) is remembered per overlay.
+   - Close: focus goes back to the opener if it is still on screen (and, with
+     a sheet still open, inside that sheet); an opener inside a sheet that
+     has closed too passes on to that sheet's own opener; otherwise to the
+     topmost open sheet's card, or nowhere. After a tap (not the keyboard)
+     focus never goes back into a text field (keyboard pop-up) and the
+     restored control gets `.a11y-quiet` (no focus ring).
+   - Tab / Shift+Tab cycle through the topmost open sheet's enabled, visible
+     controls only (focusTrapStep); focus that lands outside it is pulled
+     back (except into the #appToast banner, which is never a trap).
+   - Escape clicks the topmost sheet's `[data-sheet-close]` control (its ✕,
+     or the drive check's Cancel), so it runs exactly that control's handler
+     with its guards; a disabled one (busy) ignores it.
+   Stacked sheets (colour sheet over the record editor, floodgate over the
+   rule editor …): "topmost" = topSheetIndex — highest z-index, then the
+   later in the page. The pure parts live in finance-helpers.js. */
+const SHEET_FOCUSABLE =
+  'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+const _sheetOpen = new Set(); // overlays this section has seen open
+const _sheetOpener = new WeakMap(); // overlay → the element that opened it (kept after close)
+let _a11yPress = null; // { el, t }: the last tapped / clicked element
+let _a11yKeyNav = false; // true after Tab / Escape / an arrow key, false after a pointer press
+let _a11yTabShift = false; // direction of the last Tab, for focus that escapes the trap
+function sheetTop() {
+  const all = [...document.querySelectorAll(".modal-overlay")];
+  const list = all.map((o) => ({
+    open: !o.classList.contains("hidden"),
+    z: parseInt(getComputedStyle(o).zIndex, 10) || 0,
+  }));
+  const i = typeof topSheetIndex === "function"
+    ? topSheetIndex(list)
+    : list.map((s) => s.open).lastIndexOf(true);
+  return i < 0 ? null : all[i];
+}
+function sheetCard(overlay) {
+  return overlay ? overlay.querySelector(".modal") || overlay : null;
+}
+function sheetVisible(el) {
+  return !!(el && el.isConnected && el.getClientRects().length &&
+    getComputedStyle(el).visibility !== "hidden" && !el.closest("[inert]"));
+}
+// The sheet's Tab stops, in page order: enabled, visible, not tabindex=-1.
+function sheetFocusables(overlay) {
+  return [...sheetCard(overlay).querySelectorAll(SHEET_FOCUSABLE)].filter(
+    (el) => !el.disabled && el.tabIndex >= 0 && sheetVisible(el)
+  );
+}
+function a11yTextEntry(el) {
+  return typeof isTextEntry === "function" &&
+    isTextEntry(el.tagName, el.getAttribute("type"), el.isContentEditable);
+}
+// Focus without scrolling the page; after a tap, without a ring.
+function a11yFocus(el) {
+  if (!_a11yKeyNav && el.tabIndex >= 0) {
+    el.classList.add("a11y-quiet");
+    el.addEventListener("blur", () => el.classList.remove("a11y-quiet"), { once: true });
+  }
+  el.focus({ preventScroll: true });
+}
+// The focused control when there is one (keyboard, or a browser that focuses
+// a clicked button); otherwise — nothing focused, a sheet card, or a text
+// field still holding focus under a tapped button (iPhone Safari doesn't
+// focus tapped buttons) — the control pressed within the last second.
+function sheetOpenerNow() {
+  const a = document.activeElement;
+  const real = a && a !== document.body && !a.matches(".modal") && !a11yTextEntry(a);
+  if (real) return a;
+  const p = _a11yPress;
+  if (p && Date.now() - p.t < 1000) {
+    const c = p.el.closest(SHEET_FOCUSABLE);
+    if (c && sheetVisible(c)) return c;
+  }
+  return a && a !== document.body ? a : null;
+}
+// Where focus goes when `closed` has closed and `top` (or null) is showing.
+function sheetReturnTarget(closed, top) {
+  let t = _sheetOpener.get(closed);
+  const seen = new Set();
+  while (t && !seen.has(t)) {
+    seen.add(t);
+    if (sheetVisible(t) && (!top || top.contains(t))) {
+      if (!_a11yKeyNav && a11yTextEntry(t)) break; // no keyboard pop-up after a tap
+      return t;
+    }
+    // Its sheet closed too (e.g. the split confirm and the debt editor):
+    // follow that sheet's own opener.
+    const holder = t.closest(".modal-overlay");
+    t = holder && holder !== closed && holder.classList.contains("hidden")
+      ? _sheetOpener.get(holder) : null;
+  }
+  return top ? sheetCard(top) : null;
+}
+function syncSheetFocus() {
+  let opened = false;
+  let closed = null;
+  document.querySelectorAll(".modal-overlay").forEach((o) => {
+    const isOpen = !o.classList.contains("hidden");
+    if (isOpen && !_sheetOpen.has(o)) {
+      _sheetOpen.add(o);
+      _sheetOpener.set(o, sheetOpenerNow());
+      opened = true;
+    } else if (!isOpen && _sheetOpen.has(o)) {
+      _sheetOpen.delete(o);
+      closed = o;
+    }
+  });
+  const top = sheetTop();
+  if (closed && !opened) {
+    const t = sheetReturnTarget(closed, top);
+    if (t) a11yFocus(t);
+  }
+  // A new sheet, or the open one lost focus (re-opened in place — Duplicate
+  // hides the focused button …): focus its card.
+  const a = document.activeElement;
+  if (top && !(a && top.contains(a) && sheetVisible(a))) {
+    const card = sheetCard(top);
+    if (!card.hasAttribute("tabindex")) card.tabIndex = -1; // older cached index.html
+    card.focus({ preventScroll: true });
+  }
+}
+if (typeof MutationObserver === "function") {
+  const sheetObserver = new MutationObserver(syncSheetFocus);
+  document.querySelectorAll(".modal-overlay").forEach((o) => {
+    if (!o.classList.contains("hidden")) _sheetOpen.add(o);
+    sheetObserver.observe(o, { attributes: true, attributeFilter: ["class"] });
+  });
+}
+document.addEventListener("pointerdown", (e) => {
+  _a11yKeyNav = false;
+  _a11yPress = { el: e.target, t: Date.now() };
+}, true);
+document.addEventListener("click", (e) => {
+  // A keyboard Enter / Space also arrives as a click on its control.
+  if (e.target && e.target.nodeType === 1) _a11yPress = { el: e.target, t: Date.now() };
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Tab" || e.key === "Escape" || e.key.startsWith("Arrow")) {
+    _a11yKeyNav = true;
+    const q = document.activeElement;
+    if (q && q.classList) q.classList.remove("a11y-quiet");
+  }
+  const top = sheetTop();
+  if (!top) return;
+  if (e.key === "Escape") {
+    if (e.isComposing || e.defaultPrevented) return;
+    e.preventDefault();
+    const b = top.querySelector("[data-sheet-close]");
+    if (b && !b.disabled) b.click();
+    _a11yPress = null; // that click was ours, not a press that opens the next sheet
+  } else if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (typeof focusTrapStep !== "function") return;
+    e.preventDefault();
+    _a11yTabShift = e.shiftKey;
+    const list = sheetFocusables(top);
+    const i = focusTrapStep(list.length, list.indexOf(document.activeElement), e.shiftKey);
+    (i < 0 ? sheetCard(top) : list[i]).focus();
+  }
+});
+document.addEventListener("focusin", (e) => {
+  const top = sheetTop();
+  const t = e.target;
+  if (!top || !t || t === document.body || top.contains(t)) return;
+  if (t.closest && t.closest("#appToast")) return; // a banner, not a trap
+  // Keyboard: the first (last, after Shift+Tab) control; otherwise the card,
+  // so it never lands in a text field by itself.
+  const list = _a11yKeyNav ? sheetFocusables(top) : [];
+  (list.length ? list[_a11yTabShift ? list.length - 1 : 0] : sheetCard(top))
+    .focus({ preventScroll: true });
+});
+
 document.getElementById("fab").addEventListener("click", () => {
   if (currentMode === "debt") {
     if (currentView === "person-history" && _currentHistoryPersonId) {
@@ -6220,7 +6445,7 @@ function renderCatList() {
             .join("")}</div>`
         : "";
       return `<div class="cl-item" data-idx="${i}"><div class="cl-row">
-        <button type="button" class="drag-handle cl-drag" aria-label="Reorder">⠿</button>
+        <button type="button" class="drag-handle cl-drag" aria-label="Reorder ${escapeHtml(cat.name)}">⠿</button>
         <span class="cl-tile" style="background:${escapeHtml(cat.color)}">${iconSvg(
           cat.icon || "tag"
         )}</span>
@@ -6363,6 +6588,7 @@ function catEditSubLabels(s) {
     icon: "Choose icon for " + n,
     color: "Choose colour for " + n,
     del: "Remove " + n,
+    drag: "Reorder " + n,
   };
 }
 // Records (all of them, not just the visible range) and recurring rules that
@@ -6378,7 +6604,7 @@ function renderCatEditSubs() {
     .map((s, i) => {
       const lb = catEditSubLabels(s);
       return `<div class="ce-sub" data-idx="${i}">
-        <button type="button" class="drag-handle ce-sub-drag" aria-label="Reorder">⠿</button>
+        <button type="button" class="drag-handle ce-sub-drag" aria-label="${escapeHtml(lb.drag)}">⠿</button>
         <button type="button" class="ce-tile sm ce-sub-icon" aria-label="${escapeHtml(
           lb.icon
         )}" style="background:${escapeHtml(s.color)}">${iconSvg(subIconOf(d, s))}</button>
@@ -6419,6 +6645,7 @@ function renderCatEditSubs() {
       tile.setAttribute("aria-label", lb.icon);
       sw.setAttribute("aria-label", lb.color);
       del.setAttribute("aria-label", lb.del);
+      row.querySelector(".ce-sub-drag").setAttribute("aria-label", lb.drag);
     });
     del.addEventListener("click", () => {
       // A SAVED sub that records or rules still use asks first; one added in
