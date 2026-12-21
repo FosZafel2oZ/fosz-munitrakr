@@ -16,6 +16,7 @@ Everything we've parked, in one place. Each new item gets a short design (and a 
 - [ ] The Theme block grows a little when a message appears.
 - [ ] Escape closes a sheet even when a dropdown menu is open inside it.
 - [ ] A refused Google connect can take up to about 20 s to answer.
+- [ ] After a rule is edited in Settings while the app is starting, its new recurring records are saved but only show after the next refresh or reopen.
 
 ## Done in v102
 - [x] **Data safety:** double-tap Save guard on every editor; swapped sub-category names no longer merge; a failed save (phone storage full) now tells you; the boot race in `processRecurring` is fixed.
