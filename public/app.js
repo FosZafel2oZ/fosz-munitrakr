@@ -4420,9 +4420,10 @@ async function savePaidByDebts(entered) {
   loadStore();
   // paidByPreflightError blocked this before the record saved; this only
   // catches a rate that arrived between the two conversions — never store
-  // a debt worth 0.00 (the record submit's banner shows the message).
+  // a debt worth 0.00. The record has landed by now, so the record submit's
+  // banner shows this message, saying so (spec 1.3's pattern).
   const tooSmall = moneyTooSmallError(entered, store.settings.defaultCurrency || "THB");
-  if (tooSmall) throw new Error(tooSmall);
+  if (tooSmall) throw new Error("Saved the record, but couldn't save the debts. " + tooSmall);
   // Sentinel construction mirrors the Add Debt ADD branch — a backdated
   // expense's balance is computed as of its own date, not "now".
   const sentinel = "__paidby_sentinel__";
@@ -8380,6 +8381,10 @@ async function saveDebtFromModal() {
     loadStore();
     const at = store.debts.findIndex((d) => d.id === existing.id);
     if (at === -1) { err.textContent = "Debt not found."; return; }
+    // Converts, but to 0.00 in the default currency: no zero-effect debt via
+    // any path — the editor stays open, nothing written.
+    const tooSmallEdit = moneyTooSmallError(updated, defaultCurrency);
+    if (tooSmallEdit) { err.textContent = tooSmallEdit; return; }
 
     // Overshoot guard — blocks edits that would have triggered the split modal on Add.
     if (wouldOvershoot(store.debts, updated, defaultCurrency)) {

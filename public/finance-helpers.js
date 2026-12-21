@@ -31,20 +31,23 @@
     const arr = (x) => (Array.isArray(x) ? x : []);
     const norm = (s) => String(s == null ? "" : s).trim().toLowerCase();
     const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    // Lookup maps have no prototype, so a name or id that is literally
+    // "__proto__" (or "constructor") is an ordinary own key.
+    const map = () => Object.create(null);
     const plan = [];
     ["expense", "investment"].forEach((type) => {
-      const newById = {};
+      const newById = map();
       arr(newS && newS[type]).forEach((c) => {
         if (c && c.id) newById[c.id] = c;
       });
       // Old categories (with an id) that still exist in the new settings.
-      const oldByName = {};
+      const oldByName = map();
       arr(oldS && oldS[type]).forEach((oc) => {
         if (!oc || !oc.id || !oc.name || !has(newById, oc.id)) return;
         const k = norm(oc.name);
         if (!has(oldByName, k)) oldByName[k] = oc;
       });
-      const subMaps = {};
+      const subMaps = map();
       lists.forEach((list) =>
         list.forEach((r) => {
           if (!r || typeof r !== "object" || r.type !== type) return;
@@ -56,11 +59,11 @@
           if (oc.name !== nc.name && nc.name) cat = nc.name;
           if (norm(r.subcategory)) {
             if (!has(subMaps, oc.id)) {
-              const newSubs = {};
+              const newSubs = map();
               arr(nc.subs).forEach((s) => {
                 if (s && s.id) newSubs[s.id] = s;
               });
-              const byName = {};
+              const byName = map();
               arr(oc.subs).forEach((os) => {
                 if (!os || !os.id || !os.name || !has(newSubs, os.id)) return;
                 const k = norm(os.name);
@@ -68,8 +71,7 @@
               });
               subMaps[oc.id] = byName;
             }
-            // Own keys only: a sub typed as "constructor" or "toString"
-            // must not find Object.prototype's member.
+            // Own keys only (belt and braces with the prototype-free maps).
             const subKey = norm(r.subcategory);
             const hit = has(subMaps[oc.id], subKey) ? subMaps[oc.id][subKey] : null;
             if (hit && hit.os.name !== hit.ns.name && hit.ns.name) sub = hit.ns.name;

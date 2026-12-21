@@ -2823,3 +2823,25 @@ test("tooSmallToConvertError: anything else goes ahead", () => {
     { amount: 0.01, currency: "JPY", convertedAmount: 0, convertedCurrency: "USD" }, "THB"), "");
   assert.equal(H.tooSmallToConvertError(null, "THB"), "");
 });
+
+test("reconcileRenames: a main, a sub and ids literally named __proto__ rename like any other name", () => {
+  const oldS = settings({ expense: [
+    { id: "c1", name: "__proto__", subs: [{ id: "s1", name: "Lunch" }] },
+    { id: "c2", name: "Food", subs: [{ id: "s2", name: "__proto__" }] },
+    { id: "__proto__", name: "Travel", subs: [{ id: "__proto__", name: "Taxi" }] },
+  ] });
+  const newS = settings({ expense: [
+    { id: "c1", name: "Proto1", subs: [{ id: "s1", name: "Lunch" }] },
+    { id: "c2", name: "Food", subs: [{ id: "s2", name: "Proto2" }] },
+    { id: "__proto__", name: "Trips", subs: [{ id: "__proto__", name: "Cab" }] },
+  ] });
+  const records = [
+    { type: "expense", category: "__proto__", subcategory: "Lunch" },
+    { type: "expense", category: "Food", subcategory: "__proto__" },
+    { type: "expense", category: "Travel", subcategory: "Taxi" },
+    { type: "expense", category: "Food", subcategory: "constructor" },
+  ];
+  H.reconcileRenames(oldS, newS, records);
+  assert.deepEqual(records.map((r) => r.category + "/" + r.subcategory),
+    ["Proto1/Lunch", "Food/Proto2", "Trips/Cab", "Food/constructor"]);
+});
