@@ -2673,3 +2673,153 @@ test("dayLabelPrefix: malformed or non-string inputs give blank", () => {
   assert.equal(H.dayLabelPrefix(null, null), "");
   assert.equal(H.dayLabelPrefix("2026-10-13T00:00", "2026-10-13"), "");
 });
+
+/* ============================================================ */
+/* reconcileRenames — prototype names, untouched items (v102)    */
+/* ============================================================ */
+
+test("reconcileRenames: a sub literally named constructor/toString/__proto__ doesn't throw and stays as typed", () => {
+  const oldS = settings({ expense: [{ id: "c1", name: "Food", subs: [{ id: "s1", name: "Lunch" }] }] });
+  const newS = settings({ expense: [{ id: "c1", name: "Meals", subs: [{ id: "s1", name: "Lunch" }] }] });
+  const records = [
+    { type: "expense", category: "Food", subcategory: "constructor" },
+    { type: "expense", category: "Food", subcategory: "toString" },
+    { type: "expense", category: "Food", subcategory: "__proto__" },
+    { type: "expense", category: "Food", subcategory: "hasOwnProperty" },
+  ];
+  H.reconcileRenames(oldS, newS, records);
+  assert.deepEqual(records.map((r) => r.category + "/" + r.subcategory),
+    ["Meals/constructor", "Meals/toString", "Meals/__proto__", "Meals/hasOwnProperty"]);
+});
+
+test("reconcileRenames: a category whose id is a prototype name still renames its own subs only", () => {
+  const oldS = settings({ expense: [{ id: "constructor", name: "Food", subs: [{ id: "s1", name: "Lunch" }] }] });
+  const newS = settings({ expense: [{ id: "constructor", name: "Food", subs: [{ id: "s1", name: "Brunch" }] }] });
+  const records = [
+    { type: "expense", category: "Food", subcategory: "Lunch" },
+    { type: "expense", category: "Food", subcategory: "toString" },
+  ];
+  H.reconcileRenames(oldS, newS, records);
+  assert.deepEqual(records.map((r) => r.subcategory), ["Brunch", "toString"]);
+});
+
+test("reconcileRenames: unmatched, deleted and legacy names stay byte-for-byte during a rename elsewhere", () => {
+  const oldS = settings({ expense: [
+    { id: "c1", name: "Food", subs: [{ id: "s1", name: "Lunch" }, { id: "s2", name: "Gone" }] },
+    { id: "c2", name: "Deleted", subs: [] },
+  ] });
+  const newS = settings({ expense: [
+    { id: "c1", name: "Meals", subs: [{ id: "s1", name: "Midday" }] }, // s2 deleted
+  ] }); // c2 deleted
+  const records = [
+    { type: "expense", category: "  Legacy Cat ", subcategory: " Old Sub" },
+    { type: "expense", category: "Deleted", subcategory: "Whatever " },
+    { type: "expense", category: "Food", subcategory: "  gone " },
+    { type: "expense", category: "Food", subcategory: "Never Existed" },
+  ];
+  const rules = [{ type: "expense", category: "deleted ", subcategory: "" }];
+  const before = JSON.stringify({ records, rules });
+  H.reconcileRenames(oldS, newS, records, rules);
+  // Only the category of the two "Food" items moves; every other string is untouched.
+  assert.equal(records[0].category, "  Legacy Cat ");
+  assert.equal(records[0].subcategory, " Old Sub");
+  assert.equal(records[1].category, "Deleted");
+  assert.equal(records[1].subcategory, "Whatever ");
+  assert.equal(records[2].category, "Meals");
+  assert.equal(records[2].subcategory, "  gone ");
+  assert.equal(records[3].category, "Meals");
+  assert.equal(records[3].subcategory, "Never Existed");
+  assert.deepEqual(rules, [{ type: "expense", category: "deleted ", subcategory: "" }]);
+  assert.notEqual(JSON.stringify({ records, rules }), before); // sanity: something did change
+});
+
+test("reconcileRenames: matching-but-untouched items keep their exact casing and whitespace", () => {
+  const oldS = settings({ expense: [
+    { id: "c1", name: "Food", subs: [{ id: "s1", name: "Lunch" }, { id: "s2", name: "Dinner" }] },
+    { id: "c2", name: "Travel", subs: [{ id: "s3", name: "Taxi" }] },
+  ] });
+  const newS = settings({ expense: [
+    { id: "c1", name: "Food", subs: [{ id: "s1", name: "Midday" }, { id: "s2", name: "Dinner" }] },
+    { id: "c2", name: "Travel", subs: [{ id: "s3", name: "Taxi" }] },
+  ] });
+  const records = [
+    { type: "expense", category: " fOOd ", subcategory: "  DINNER" }, // matches, nothing renamed
+    { type: "expense", category: "travel", subcategory: "taxi " },     // other category, untouched
+    { type: "expense", category: " fOOd ", subcategory: "lunch" },     // sub renamed, category kept as typed
+  ];
+  H.reconcileRenames(oldS, newS, records);
+  assert.deepEqual(records, [
+    { type: "expense", category: " fOOd ", subcategory: "  DINNER" },
+    { type: "expense", category: "travel", subcategory: "taxi " },
+    { type: "expense", category: " fOOd ", subcategory: "Midday" },
+  ]);
+});
+
+/* ============================================================ */
+/* Money amounts (v102): cent rounding, limit, tiny conversions  */
+/* ============================================================ */
+
+test("roundCents: rounds to cents, never returns -0", () => {
+  assert.equal(H.roundCents(12.345), 12.35);
+  assert.equal(H.roundCents(12.344), 12.34);
+  assert.equal(H.roundCents(1.005), 1); // binary 1.00499… like Math.round(x*100)
+  assert.ok(Object.is(H.roundCents(-0.004), 0));
+  assert.ok(Number.isNaN(H.roundCents(NaN)));
+  assert.equal(H.roundCents(1e307), Infinity); // overflows; checkAmount calls it too large
+});
+
+test("MAX_AMOUNT is 999,999,999,999.99", () => {
+  assert.equal(H.MAX_AMOUNT, 999999999999.99);
+});
+
+test("checkAmount: records allow 0, round before the checks", () => {
+  assert.deepEqual(H.checkAmount(0), { amount: 0, error: null });
+  assert.deepEqual(H.checkAmount(12.345), { amount: 12.35, error: null });
+  assert.deepEqual(H.checkAmount(-0.004), { amount: 0, error: null }); // rounds to 0 first
+  assert.equal(H.checkAmount(-0.01).error, "invalid");
+  assert.equal(H.checkAmount(NaN).error, "invalid");
+  assert.equal(H.checkAmount(-Infinity).error, "invalid");
+});
+
+test("checkAmount: positive mode (debts, rules) rejects what rounds to 0", () => {
+  assert.equal(H.checkAmount(0, { positive: true }).error, "invalid");
+  assert.equal(H.checkAmount(0.004, { positive: true }).error, "invalid");
+  assert.deepEqual(H.checkAmount(0.005, { positive: true }), { amount: 0.01, error: null });
+  assert.deepEqual(H.checkAmount(10.126, { positive: true }), { amount: 10.13, error: null });
+});
+
+test("checkAmount: the limit is 999,999,999,999.99 after rounding", () => {
+  assert.deepEqual(H.checkAmount(999999999999.99), { amount: 999999999999.99, error: null });
+  assert.deepEqual(H.checkAmount(999999999999.994, { positive: true }), { amount: 999999999999.99, error: null });
+  assert.equal(H.checkAmount(999999999999.996).error, "too-large");
+  assert.equal(H.checkAmount(1e12).error, "too-large");
+  assert.equal(H.checkAmount(1.8e306).error, "too-large"); // used to overflow and be stored as 0
+  assert.equal(H.checkAmount(Infinity).error, "too-large");
+  assert.equal(H.checkAmount(Infinity, { positive: true }).error, "too-large");
+});
+
+test("tooSmallToConvertError: a successful conversion to 0 is blocked with the default currency", () => {
+  const msg = "This amount is too small to convert to THB.";
+  assert.equal(H.tooSmallToConvertError(
+    { amount: 0.01, currency: "JPY", convertedAmount: 0, convertedCurrency: "THB", rate: 0.22 }, "THB"), msg);
+  assert.equal(H.tooSmallToConvertError(
+    { amount: 0.01, currency: "JPY", convertedAmount: 0, convertedCurrency: "USD" }, "USD"),
+    "This amount is too small to convert to USD.");
+});
+
+test("tooSmallToConvertError: anything else goes ahead", () => {
+  // converts to at least a cent
+  assert.equal(H.tooSmallToConvertError(
+    { amount: 1, currency: "JPY", convertedAmount: 0.22, convertedCurrency: "THB" }, "THB"), "");
+  // no rate (offline): saved as rate-unavailable, not blocked here
+  assert.equal(H.tooSmallToConvertError({ amount: 0.01, currency: "JPY", rateUnavailable: true }, "THB"), "");
+  // already in the default currency
+  assert.equal(H.tooSmallToConvertError({ amount: 0.01, currency: "THB" }, "THB"), "");
+  // a zero amount isn't "too small to convert"
+  assert.equal(H.tooSmallToConvertError(
+    { amount: 0, currency: "JPY", convertedAmount: 0, convertedCurrency: "THB" }, "THB"), "");
+  // converted to a different (old) default
+  assert.equal(H.tooSmallToConvertError(
+    { amount: 0.01, currency: "JPY", convertedAmount: 0, convertedCurrency: "USD" }, "THB"), "");
+  assert.equal(H.tooSmallToConvertError(null, "THB"), "");
+});

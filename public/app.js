@@ -913,9 +913,28 @@ async function attachConversion(r, manualRate) {
   );
 }
 
+// v102 money helpers from finance-helpers.js (cent rounding, the
+// 999,999,999,999.99 limit, "too small to convert"). Transition guard for a
+// mixed service-worker cache: with an older cached finance-helpers.js they
+// are missing and the pre-v102 checks apply for that one load (round, then
+// finite and >= 0 / > 0; no limit, no tiny-conversion block).
+const AMOUNT_TOO_LARGE = "Amount is too large.";
+const moneyRoundCents = typeof roundCents === "function" ? roundCents
+  : (x) => Math.round(Number(x) * 100) / 100;
+const moneyCheckAmount = typeof checkAmount === "function" ? checkAmount : (x, o) => {
+  const amount = moneyRoundCents(x);
+  const ok = Number.isFinite(amount) && (o && o.positive ? amount > 0 : amount >= 0);
+  return { amount, error: ok ? null : "invalid" };
+};
+const moneyTooSmallError = typeof tooSmallToConvertError === "function"
+  ? tooSmallToConvertError : () => "";
+
+// Rounded to cents first, then the finiteness check: a value that overflows
+// while rounding (≈1.8e306) is stored as 0, never as Infinity. The editors
+// reject anything above the limit before it gets here.
 function sanitizeRecord(b) {
   const type = b.type === "investment" ? "investment" : "expense";
-  const amount = Number(b.amount);
+  const amount = moneyRoundCents(b.amount);
   return {
     category: String(b.category || "").trim(),
     subcategory: String(b.subcategory || "").trim(),
@@ -4374,6 +4393,9 @@ async function paidByPreflightError(personId, payload) {
   const probe = { amount: payload.amount, currency: payload.currency, date: payload.date };
   let probeFailed = false;
   try { await attachConversion(probe); } catch (_e) { probeFailed = true; }
+  // Converts, but to 0.00 in the default currency: nothing worth a debt.
+  const tooSmall = probeFailed ? "" : moneyTooSmallError(probe, pbDefaultCurrency);
+  if (tooSmall) return tooSmall;
   if (probeFailed || probe.convertedAmount == null || probe.rateUnavailable) {
     const sentinel = "__paidby_probe__";
     const debtsForCalc = (store.debts || []).concat([{
@@ -4396,6 +4418,11 @@ async function paidByPreflightError(personId, payload) {
 async function savePaidByDebts(entered) {
   try { await attachConversion(entered); } catch (_e) { entered.rateUnavailable = true; }
   loadStore();
+  // paidByPreflightError blocked this before the record saved; this only
+  // catches a rate that arrived between the two conversions — never store
+  // a debt worth 0.00 (the record submit's banner shows the message).
+  const tooSmall = moneyTooSmallError(entered, store.settings.defaultCurrency || "THB");
+  if (tooSmall) throw new Error(tooSmall);
   // Sentinel construction mirrors the Add Debt ADD branch — a backdated
   // expense's balance is computed as of its own date, not "now".
   const sentinel = "__paidby_sentinel__";
@@ -4456,9 +4483,12 @@ async function submitRecordForm() {
   };
   if (!payload.category) return ($("#modalError").textContent = "Category is required");
   if (!payload.date) return ($("#modalError").textContent = "Date is required");
-  if (!Number.isFinite(payload.amount) || !(payload.amount >= 0))
-    return ($("#modalError").textContent = "Enter a valid amount");
-  payload.amount = Math.round(payload.amount * 100) / 100; // money is cents-precision
+  // Money is cents-precision: rounded first, then checked (>= 0, at most
+  // 999,999,999,999.99).
+  const amountCheck = moneyCheckAmount(payload.amount);
+  if (amountCheck.error === "too-large") return ($("#modalError").textContent = AMOUNT_TOO_LARGE);
+  if (amountCheck.error) return ($("#modalError").textContent = "Enter a valid amount");
+  payload.amount = amountCheck.amount;
   if (!payload.currency) return ($("#modalError").textContent = "Choose a currency");
 
   // Recurring sub-form bounds — novalidate means JS must enforce what native did.
@@ -4560,20 +4590,13 @@ async function submitRecordForm() {
     if (preflightErr) return ($("#modalError").textContent = preflightErr);
   }
 
-  // step 1: detect new category/sub and ask for colours
-  if (!pendingNew) {
-    const news = detectNew(payload.type, payload.category, payload.subcategory);
-    if (news.length) {
-      pendingNew = news;
-      showColorPanel(news);
-      _colourDetourAt = Date.now(); // Save ignores taps for 600 ms from here
-      return;
-    }
-  }
   // Split paid by me: one "lend" debt per participant (independent records —
-  // no links). Every lend is converted BEFORE anything is saved, so a check
-  // on the converted amounts can still stop the save with nothing written.
-  // A failed conversion still saves the lend as rate-unavailable.
+  // no links). Every lend is converted BEFORE anything is saved — and before
+  // the colour detour, like the paid-by pre-flight above — so a share that
+  // converts to 0.00 in the default currency stops the save with nothing
+  // written ("This amount is too small to convert to THB."). The detour's
+  // "Confirm & Save" runs this again (rates are cached). A failed conversion
+  // still saves the lend as rate-unavailable.
   let newLends = null;
   if (splitPlan && splitPlan.lends) {
     newLends = [];
@@ -4589,6 +4612,23 @@ async function submitRecordForm() {
       };
       try { await attachConversion(d); } catch (_e) { d.rateUnavailable = true; }
       newLends.push(d);
+    }
+    loadStore();
+    const lendDefault = store.settings.defaultCurrency || "THB";
+    for (const d of newLends) {
+      const tooSmall = moneyTooSmallError(d, lendDefault);
+      if (tooSmall) return ($("#modalError").textContent = tooSmall);
+    }
+  }
+
+  // step 1: detect new category/sub and ask for colours
+  if (!pendingNew) {
+    const news = detectNew(payload.type, payload.category, payload.subcategory);
+    if (news.length) {
+      pendingNew = news;
+      showColorPanel(news);
+      _colourDetourAt = Date.now(); // Save ignores taps for 600 ms from here
+      return;
     }
   }
   // step 2: persist new settings (if any) then save the record. Nothing has
@@ -7306,7 +7346,9 @@ async function saveRuleFromModal(draft, isNew) {
   // Collect form values into the draft FIRST.
   draft.category = document.getElementById("ruleCategory").value.trim();
   draft.subcategory = document.getElementById("ruleSubcategory").value.trim();
-  draft.amount = Number(document.getElementById("ruleAmount").value) || 0;
+  // Rounded to cents here; checked below (> 0, at most 999,999,999,999.99).
+  const amountCheck = moneyCheckAmount(Number(document.getElementById("ruleAmount").value) || 0, { positive: true });
+  draft.amount = amountCheck.amount;
   draft.notes = document.getElementById("ruleNotes").value;
   draft.currency = document.getElementById("ruleCurrency").value;
   draft.startDate = document.getElementById("ruleStartDate").value || todayStr();
@@ -7334,7 +7376,11 @@ async function saveRuleFromModal(draft, isNew) {
     if (err) err.textContent = "Category is required.";
     return;
   }
-  if (!(draft.amount > 0)) {
+  if (amountCheck.error === "too-large") {
+    if (err) err.textContent = AMOUNT_TOO_LARGE;
+    return;
+  }
+  if (amountCheck.error) {
     if (err) err.textContent = "Amount must be greater than 0.";
     return;
   }
@@ -8301,13 +8347,16 @@ async function saveDebtFromModal() {
   err.textContent = "";
 
   const personId = document.getElementById("dbtPersonId").value;
-  const amount = Number(document.getElementById("dbtAmount").value);
+  // Rounded to cents first, then checked (> 0, at most 999,999,999,999.99).
+  const amountCheck = moneyCheckAmount(Number(document.getElementById("dbtAmount").value), { positive: true });
+  const amount = amountCheck.amount;
   const date = document.getElementById("dbtDate").value;
   const currency = document.getElementById("dbtCurrency").value;
   const notes = document.getElementById("dbtNotes").value.trim();
 
   if (!personId) { err.textContent = "Person is required."; return; }
-  if (!(amount > 0)) { err.textContent = "Amount must be greater than 0."; return; }
+  if (amountCheck.error === "too-large") { err.textContent = AMOUNT_TOO_LARGE; return; }
+  if (amountCheck.error) { err.textContent = "Amount must be greater than 0."; return; }
   if (!date) { err.textContent = "Date is required."; return; }
   if (!currency) { err.textContent = "Currency is required."; return; }
 
@@ -8354,6 +8403,9 @@ async function saveDebtFromModal() {
   // The rate fetch can take seconds and any other save reloads the global
   // store meanwhile: plan against, and insert into, a freshly read store.
   loadStore();
+  // Converts, but to 0.00 in the default currency: block it, nothing written.
+  const tooSmall = moneyTooSmallError(entered, defaultCurrency);
+  if (tooSmall) { err.textContent = tooSmall; return; }
 
   // Compute balanceBefore for this person at "now" (the entered record will sit at the end
   // chronologically since createdAt = now). balanceBefore needs an id to stop at; we pass
@@ -8523,6 +8575,18 @@ function notCountedShareMsg(list, def) {
     : n + " selected records aren't in " + def + " yet, so their balance can't be shown. " +
       "Convert them in Settings → Currencies first.";
 }
+// Debt order: date, then createdAt, then id (debts.js debtChronoCmp — the
+// order every balance walk uses). Share/statement walk it oldest-first; the
+// person history and debt records lists show its exact reverse, newest
+// first, so equal-createdAt debts (one batch save) never swap places.
+// Transition guard: an older cached debts.js has no debtChronoCmp — the
+// pre-v102 order (no id tiebreak) applies for that one load.
+// (Function declarations, not consts: hoisted, so usable from any render.)
+function debtWalkCmp(a, b) {
+  if (typeof debtChronoCmp === "function") return debtChronoCmp(a, b);
+  return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.createdAt || 0) - (b.createdAt || 0);
+}
+function debtNewestCmp(a, b) { return debtWalkCmp(b, a); }
 async function shareDebtRecords(debtList) {
   const list = (debtList || []).filter((d) => d && d.id);
   if (!list.length || _debtShareBusy) return;
@@ -8538,9 +8602,7 @@ async function shareDebtRecords(debtList) {
     const refusal = notCountedShareMsg(list, defaultCurrency);
     if (refusal) { alert(refusal); return; }
 
-    const ordered = list.slice().sort((a, b) =>
-      a.date < b.date ? -1 : a.date > b.date ? 1 : (a.createdAt || 0) - (b.createdAt || 0)
-    );
+    const ordered = list.slice().sort(debtWalkCmp);
 
     // Render sequentially — each card is a full-size canvas; parallel rendering
     // of a big selection would spike memory on iOS.
@@ -8612,9 +8674,7 @@ async function shareDebtStatement(debtList) {
     const refusal = notCountedShareMsg(list, defaultCurrency);
     if (refusal) { alert(refusal); return; }
 
-    const ordered = list.slice().sort((a, b) =>
-      a.date < b.date ? -1 : a.date > b.date ? 1 : (a.createdAt || 0) - (b.createdAt || 0)
-    );
+    const ordered = list.slice().sort(debtWalkCmp);
     const first = ordered[0];
     const last = ordered[ordered.length - 1];
     const person = peopleById[last.personId]
@@ -8723,9 +8783,7 @@ function renderPersonHistory(personId) {
   renderNcWarn("phNcWarn", countNotCounted(personDebts, cur));
 
   // Display order is newest-first (opposite of chronological).
-  const rows = personDebts.slice().sort((a, b) =>
-    a.date < b.date ? 1 : a.date > b.date ? -1 : (b.createdAt || 0) - (a.createdAt || 0)
-  );
+  const rows = personDebts.slice().sort(debtNewestCmp);
   lastPhRows = rows;
   // Prune selected ids that fell out of the visible set
   const visibleIds = new Set(rows.map((r) => r.id));
@@ -8861,9 +8919,7 @@ function renderDebtRecords() {
   let rows = (store.debts || []).slice();
   if (debtRecFilter.size) rows = rows.filter((d) => debtRecFilter.has(d.personId));
   // Newest first
-  rows.sort((a, b) =>
-    a.date < b.date ? 1 : a.date > b.date ? -1 : (b.createdAt || 0) - (a.createdAt || 0)
-  );
+  rows.sort(debtNewestCmp);
   lastDbtRows = rows;
 
   document.getElementById("dbtRecCount").textContent = rows.length;

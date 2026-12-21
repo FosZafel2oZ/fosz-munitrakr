@@ -142,10 +142,19 @@
     return { totalLend, totalBorrow };
   }
 
-  // Chronological compare: by `date` ascending, then `createdAt` ascending.
+  // Chronological compare: by `date` ascending, then `createdAt` ascending,
+  // then `id` ascending (string compare) — debts saved in one batch can share
+  // a createdAt, and without the id they'd walk in whatever order the array
+  // happens to hold. THE order for every debt walk and list: exported as
+  // debtChronoCmp; newest-first lists use (a, b) => debtChronoCmp(b, a), so
+  // the display order is the exact reverse of the walk order.
   function _chronoCmp(a, b) {
     if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-    return (a.createdAt || 0) - (b.createdAt || 0);
+    const t = (a.createdAt || 0) - (b.createdAt || 0);
+    if (t !== 0) return t;
+    const ai = a.id == null ? "" : String(a.id);
+    const bi = b.id == null ? "" : String(b.id);
+    return ai < bi ? -1 : ai > bi ? 1 : 0;
   }
 
   // Returns the person's outstanding amount IMMEDIATELY BEFORE the given record,
@@ -177,14 +186,15 @@
   // signed (positive = they owe you). Deliberately calls balanceBefore WITHOUT a
   // people map — a statement for a since-deleted person must still count their
   // full remaining history, not stop dead at 0 the way the people-gated caller does.
-  // Returns 0 if the record isn't found or `debts` isn't an array. A
-  // not-counted target adds nothing (after === before).
+  // Returns 0 if the record isn't found, has no person, or `debts` isn't an
+  // array. A not-counted target, or one of an unknown type (_signOf 0), adds
+  // nothing (after === before).
   function balanceAfterRecord(debts, recordId, defaultCurrency) {
     if (!Array.isArray(debts) || !recordId) return 0;
     const target = debts.find((d) => d && d.id === recordId);
-    if (!target) return 0;
+    if (!target || !target.personId) return 0;
     const amtC = _cents(amountInDefault(target, defaultCurrency) || 0);
-    const signedC = (target.type === "lend" || target.type === "pay-back") ? amtC : -amtC;
+    const signedC = _signOf(target.type) * amtC;
     return (_cents(balanceBefore(debts, recordId, undefined, defaultCurrency)) + signedC) / 100;
   }
 
@@ -529,5 +539,5 @@
     return ids.slice(top, tappedPos);
   }
 
-  return { personBalances, totalsAcrossPeople, annotateSettlements, balanceBefore, balanceAfterRecord, planDebtReconversion, planSplit, wouldOvershoot, evenShares, fillBlanks, stripSplitBreakdown, planSplitDebts, planPaidBy, blockSelect };
+  return { debtChronoCmp: _chronoCmp, personBalances, totalsAcrossPeople, annotateSettlements, balanceBefore, balanceAfterRecord, planDebtReconversion, planSplit, wouldOvershoot, evenShares, fillBlanks, stripSplitBreakdown, planSplitDebts, planPaidBy, blockSelect };
 });

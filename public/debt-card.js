@@ -84,8 +84,13 @@
     const counted = recordAmtInDefault !== null;
 
     const delta = counted ? (direction === "out" ? 1 : -1) * recordAmtInDefault : 0;
-    // In whole cents, like debts.js, so 14.6 + 0.15 − 14.75 settles exactly.
-    const newBalance = Math.round((balanceBefore + delta) * 100) / 100;
+    // In integer cents, the same way debts.js sums (each amount rounded to
+    // cents, then added), so the card says "Settled" exactly when the debt
+    // list does — 14.6 + 0.15 − 14.75 settles, and so does a legacy 0.005
+    // (1 cent there) paid back against 0.01.
+    const beforeCents = Math.round(balanceBefore * 100);
+    const deltaCents = (direction === "out" ? 1 : -1) * Math.round(Math.abs(delta) * 100);
+    const newCents = beforeCents + deltaCents;
     // Magnitudes only — the operator carries direction, so the equation reads
     // the same whether the cycle is "they owe me" or "I owe them". No math
     // line for a not-counted record (it would read "X − 0").
@@ -108,9 +113,9 @@
       notesLabel: lang === "th" ? "โน้ต" : "Notes",
       outstandingLabel: lang === "th" ? "ยอดคงค้าง" : "Outstanding",
       mathText,
-      totalText: fmtNum(Math.abs(newBalance)),
+      totalText: fmtNum(Math.abs(newCents) / 100),
       totalCurrency: defaultCurrency,
-      isSettled: newBalance === 0 && balanceBefore !== 0,
+      isSettled: newCents === 0 && beforeCents !== 0,
       settledLabel: lang === "th" ? "เคลียร์แล้ว" : "Settled",
     };
   }
@@ -146,10 +151,15 @@
       return p.d + " " + months[p.m - 1] + " " + p.y;
     }
 
-    // Chronological order: date asc, then createdAt asc (the app's rule).
+    // Chronological order: date asc, then createdAt asc, then id asc (string
+    // compare) — the app's rule, debts.js debtChronoCmp.
     const debts = (opts.debts || []).slice().sort((a, b) => {
       if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-      return (a.createdAt || 0) - (b.createdAt || 0);
+      const t = (a.createdAt || 0) - (b.createdAt || 0);
+      if (t !== 0) return t;
+      const ai = a.id == null ? "" : String(a.id);
+      const bi = b.id == null ? "" : String(b.id);
+      return ai < bi ? -1 : ai > bi ? 1 : 0;
     });
 
     function kindText(type) {
@@ -543,7 +553,8 @@
     ctx.textBaseline = "top";
     ctx.font = FONT(800, 64);
     // The amount is the one string that would otherwise never clip; without a
-    // cap an absurd figure (the app permits 1e15) runs over the name and pill.
+    // cap a huge figure (the editors allow up to 999,999,999,999.99, older data
+    // may hold more) runs over the name and pill.
     // Leave room for the icon tile plus a readable stub of the name.
     const amountMaxW = WIDTH - PAD * 2 - 112 - 28 - 120;
     const amountClipped = clipText(ctx, m.amountText, amountMaxW);

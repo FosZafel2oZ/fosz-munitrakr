@@ -579,3 +579,26 @@ test("debtCardModel: transition guard — no defaultCurrency counts the pre-v86 
   assert.equal(m.mathText, "100 + 340");
   assert.equal(m.totalText, "440");
 });
+
+// --- v102: integer cents and id tiebreak ---
+
+test("debtCardModel: isSettled is decided in integer cents like debts.js", () => {
+  // Legacy unrounded amount: debts.js counts 0.005 as 1 cent, so paying back
+  // 0.005 against 0.01 closes the cycle. Float math said 0.01 left.
+  const m = model({ debt: { type: "paid-back", amount: 0.005, currency: "THB", date: "2026-07-21" }, balanceBefore: 0.01 });
+  assert.equal(m.isSettled, true);
+  assert.equal(m.totalText, "0");
+  const n = model({ debt: { type: "lend", amount: 0.004, currency: "THB", date: "2026-07-21" }, balanceBefore: 0.01 });
+  assert.equal(n.isSettled, false);
+  assert.equal(n.totalText, "0.01");
+});
+
+test("statementModel: equal date and createdAt rows come out in id order", () => {
+  const debts = [
+    { id: "z", type: "lend", amount: 1, currency: "THB", date: "2026-07-01", createdAt: 3, notes: "Z" },
+    { id: "m", type: "lend", amount: 2, currency: "THB", date: "2026-07-01", createdAt: 3, notes: "M" },
+    { id: "a", type: "lend", amount: 3, currency: "THB", date: "2026-07-01", createdAt: 3, notes: "A" },
+  ];
+  const m = C.statementModel({ debts, personName: "Boat", userName: "Bill", defaultCurrency: "THB", balanceAfter: 6, language: "en" });
+  assert.deepEqual(m.rows.map((r) => r.notesText), ["A", "M", "Z"]);
+});

@@ -1169,3 +1169,51 @@ test("records keep per-date rates while debts use today's; a shared deduped getR
   assert.equal(dp.updates[0].fields.convertedAmount, 29.5); // today's rate, not January's 0.03
   assert.equal(calls.length, 3); // today's THB:USD shared by r3 and the debt
 });
+
+// --- v102: id tiebreak, balanceAfterRecord guard ---
+
+test("debtChronoCmp: date, then createdAt, then id (string compare) ascending", () => {
+  const list = [
+    { id: "b", date: "2026-03-01", createdAt: 5 },
+    { id: "a", date: "2026-03-01", createdAt: 5 },
+    { id: "c", date: "2026-02-01", createdAt: 9 },
+    { id: "d", date: "2026-03-01", createdAt: 1 },
+  ];
+  assert.deepEqual(list.slice().sort(D.debtChronoCmp).map((d) => d.id), ["c", "d", "a", "b"]);
+  assert.deepEqual(list.slice().reverse().sort(D.debtChronoCmp).map((d) => d.id), ["c", "d", "a", "b"]);
+  // Newest-first is the exact reverse.
+  assert.deepEqual(list.slice().sort((x, y) => D.debtChronoCmp(y, x)).map((d) => d.id), ["b", "a", "d", "c"]);
+  assert.equal(D.debtChronoCmp({ id: "x", date: "d", createdAt: 1 }, { id: "x", date: "d", createdAt: 1 }), 0);
+});
+
+test("balances walk equal-createdAt debts in id order, whatever the input order", () => {
+  // Same date and createdAt (one batch save). Walked a, b, c: lend 100, paid
+  // back 100 (settles), lend 30 -> 30 and b is the settling record.
+  const a = { id: "a", type: "lend", personId: "p1", date: "2026-04-01", createdAt: 7, amount: 100, currency: "THB" };
+  const b = { id: "b", type: "paid-back", personId: "p1", date: "2026-04-01", createdAt: 7, amount: 100, currency: "THB" };
+  const c = { id: "c", type: "lend", personId: "p1", date: "2026-04-01", createdAt: 7, amount: 30, currency: "THB" };
+  for (const order of [[a, b, c], [c, b, a], [b, c, a]]) {
+    const s = D.annotateSettlements(order, "THB");
+    assert.equal(s.get("b").settled, true);
+    assert.equal(s.get("c").settled, false);
+    assert.equal(D.balanceBefore(order, "c", undefined, "THB"), 0);
+    assert.equal(D.balanceAfterRecord(order, "c", "THB"), 30);
+    const row = D.personBalances(order, undefined, "THB").get("p1");
+    assert.equal(row.lent, 30);
+    assert.equal(row.progress, 0);
+  }
+});
+
+test("balanceAfterRecord: a target with no personId -> 0", () => {
+  const debts = [{ id: "a", type: "lend", date: "2026-01-01", createdAt: 1, amount: 100, currency: "THB" }];
+  assert.equal(D.balanceAfterRecord(debts, "a", "THB"), 0);
+});
+
+test("balanceAfterRecord: an unknown type moves nothing (the _signOf rule)", () => {
+  const debts = [
+    { id: "a", type: "lend", personId: "p1", date: "2026-01-01", createdAt: 1, amount: 100, currency: "THB" },
+    { id: "b", type: "mystery", personId: "p1", date: "2026-01-02", createdAt: 2, amount: 40, currency: "THB" },
+  ];
+  assert.equal(D.balanceBefore(debts, "b", undefined, "THB"), 100);
+  assert.equal(D.balanceAfterRecord(debts, "b", "THB"), 100);
+});

@@ -55,7 +55,7 @@
           let sub = null;
           if (oc.name !== nc.name && nc.name) cat = nc.name;
           if (norm(r.subcategory)) {
-            if (!subMaps[oc.id]) {
+            if (!has(subMaps, oc.id)) {
               const newSubs = {};
               arr(nc.subs).forEach((s) => {
                 if (s && s.id) newSubs[s.id] = s;
@@ -68,7 +68,10 @@
               });
               subMaps[oc.id] = byName;
             }
-            const hit = subMaps[oc.id][norm(r.subcategory)];
+            // Own keys only: a sub typed as "constructor" or "toString"
+            // must not find Object.prototype's member.
+            const subKey = norm(r.subcategory);
+            const hit = has(subMaps[oc.id], subKey) ? subMaps[oc.id][subKey] : null;
             if (hit && hit.os.name !== hit.ns.name && hit.ns.name) sub = hit.ns.name;
           }
           if (cat !== null || sub !== null) plan.push([r, cat, sub]);
@@ -98,6 +101,51 @@
       return Number(item.convertedAmount);
     }
     return null;
+  }
+
+  /* ---------- Money amounts: cents, the limit, tiny conversions ----------
+     Record, debt and rule editors all round what was typed to cents FIRST
+     and then check the rounded value (so 0.004 is 0, and 999,999,999,999.994
+     is allowed). MAX_AMOUNT is the largest amount any editor accepts.
+     roundCents(x): Math.round(x × 100) / 100, never -0 (NaN stays NaN; a
+     huge x can overflow to Infinity — checkAmount calls that too large).
+     checkAmount(x, { positive }) -> { amount, error }: amount = roundCents(x);
+     error = null when it may be saved, "too-large" when above MAX_AMOUNT
+     (Infinity included), "invalid" when NaN or below the minimum (records
+     allow 0; positive: true — debts and rules — needs at least 0.01).
+     Each editor maps "invalid" to its own existing message and "too-large"
+     to "Amount is too large.".
+  */
+  const MAX_AMOUNT = 999999999999.99;
+  function roundCents(x) {
+    const r = Math.round(Number(x) * 100) / 100;
+    return r === 0 ? 0 : r;
+  }
+  function checkAmount(x, opts) {
+    const positive = !!(opts && opts.positive);
+    const amount = roundCents(x);
+    if (Number.isNaN(amount)) return { amount, error: "invalid" };
+    if (amount > MAX_AMOUNT) return { amount, error: "too-large" };
+    if (positive ? !(amount > 0) : !(amount >= 0)) return { amount, error: "invalid" };
+    return { amount, error: null };
+  }
+
+  /* ---------- tooSmallToConvertError ----------
+     A foreign amount whose conversion to `def` succeeded but rounded to
+     convertedAmount 0 (e.g. 0.01 JPY -> 0.00 THB) would make a debt worth
+     nothing in the default currency. Returns the message that blocks the
+     save ("This amount is too small to convert to THB.") or "" to go ahead.
+     Only a real conversion to `def` counts: no rate (rateUnavailable), an
+     amount already in `def`, a zero amount or a conversion to another
+     currency all return "". Used by Add Debt, paid-by, split-owe and
+     split-lends; records themselves are unaffected.
+  */
+  function tooSmallToConvertError(item, def) {
+    if (!item || typeof item !== "object" || !def) return "";
+    if (item.currency === def || item.rateUnavailable) return "";
+    if (item.convertedCurrency !== def || item.convertedAmount == null) return "";
+    if (!(Number(item.amount) > 0) || Number(item.convertedAmount) !== 0) return "";
+    return "This amount is too small to convert to " + def + ".";
   }
 
   /* ---------- countNotCounted ----------
@@ -1116,6 +1164,7 @@
     iconHref, homeIconHref, effectiveIconChoice, headerIconHref,
     iconChoiceFromPicture, migrateIconChoices,
     amountInDefault, countNotCounted, applyMarkup, clearConversionFields,
+    MAX_AMOUNT, roundCents, checkAmount, tooSmallToConvertError,
     planReconversion, summarizeTotals, summaryAverage, yearsAverage, categoryBreakdown, summaryBreakdown,
     reconversionMarkupPct, dedupeGetRate, mapLimit, recentPicks, labelSqueeze, labelWords,
     recFilterKey, recFilterRows, recFilterToggle, recFilterMatch,
