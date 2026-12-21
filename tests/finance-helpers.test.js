@@ -207,6 +207,112 @@ test("reconcileRenames: id-less categories/subs never rename rules", () => {
   );
 });
 
+/* ---- order-independent renames (v102 task 4) ---- */
+const rc = (r) => r.category + "/" + r.subcategory;
+
+test("reconcileRenames: swapping two sub names in one save keeps them apart", () => {
+  const oldS = settings({ expense: [{ id: "c1", name: "Food", subs: [{ id: "s1", name: "X" }, { id: "s2", name: "Y" }] }] });
+  const newS = settings({ expense: [{ id: "c1", name: "Food", subs: [{ id: "s1", name: "Y" }, { id: "s2", name: "X" }] }] });
+  const records = [
+    { type: "expense", category: "Food", subcategory: "X" },
+    { type: "expense", category: "Food", subcategory: "Y" },
+  ];
+  const rules = [
+    { type: "expense", category: "Food", subcategory: "X" },
+    { type: "expense", category: "Food", subcategory: "Y" },
+  ];
+  H.reconcileRenames(oldS, newS, records, rules);
+  assert.deepEqual(records.map(rc), ["Food/Y", "Food/X"]);
+  assert.deepEqual(rules.map(rc), ["Food/Y", "Food/X"]);
+});
+
+test("reconcileRenames: swapping two main category names keeps them apart", () => {
+  const oldS = settings({ expense: [{ id: "c1", name: "A", subs: [] }, { id: "c2", name: "B", subs: [] }] });
+  const newS = settings({ expense: [{ id: "c1", name: "B", subs: [] }, { id: "c2", name: "A", subs: [] }] });
+  const records = [
+    { type: "expense", category: "A", subcategory: "" },
+    { type: "expense", category: "B", subcategory: "" },
+  ];
+  const rules = [{ type: "expense", category: "B", subcategory: "" }];
+  H.reconcileRenames(oldS, newS, records, rules);
+  assert.deepEqual(records.map((r) => r.category), ["B", "A"]);
+  assert.equal(rules[0].category, "A");
+});
+
+test("reconcileRenames: main chain A->B, B->C works in either list order", () => {
+  [false, true].forEach((rev) => {
+    let o = [{ id: "c1", name: "A", subs: [] }, { id: "c2", name: "B", subs: [] }];
+    let n = [{ id: "c1", name: "B", subs: [] }, { id: "c2", name: "C", subs: [] }];
+    if (rev) { o = o.slice().reverse(); n = n.slice().reverse(); }
+    const records = [
+      { type: "expense", category: "A", subcategory: "" },
+      { type: "expense", category: "B", subcategory: "" },
+    ];
+    H.reconcileRenames(settings({ expense: o }), settings({ expense: n }), records);
+    assert.deepEqual(records.map((r) => r.category), ["B", "C"]);
+  });
+});
+
+test("reconcileRenames: sub chain X->Y, Y->Z works in either list order", () => {
+  [false, true].forEach((rev) => {
+    let o = [{ id: "s1", name: "X" }, { id: "s2", name: "Y" }];
+    let n = [{ id: "s1", name: "Y" }, { id: "s2", name: "Z" }];
+    if (rev) { o = o.slice().reverse(); n = n.slice().reverse(); }
+    const records = [
+      { type: "expense", category: "Food", subcategory: "X" },
+      { type: "expense", category: "Food", subcategory: "Y" },
+    ];
+    H.reconcileRenames(
+      settings({ expense: [{ id: "c1", name: "Food", subs: o }] }),
+      settings({ expense: [{ id: "c1", name: "Food", subs: n }] }),
+      records
+    );
+    assert.deepEqual(records.map((r) => r.subcategory), ["Y", "Z"]);
+  });
+});
+
+test("reconcileRenames: matching ignores case and surrounding spaces", () => {
+  const oldS = settings({ expense: [{ id: "c1", name: "Food", subs: [{ id: "s1", name: "Coffee" }] }] });
+  const newS = settings({ expense: [{ id: "c1", name: "Dining", subs: [{ id: "s1", name: "Cafe" }] }] });
+  const records = [
+    { type: "expense", category: "food", subcategory: "COFFEE" },
+    { type: "expense", category: " Food ", subcategory: " Coffee " },
+  ];
+  const rules = [{ type: "expense", category: "FOOD", subcategory: "coffee" }];
+  H.reconcileRenames(oldS, newS, records, rules);
+  assert.deepEqual(records.map(rc), ["Dining/Cafe", "Dining/Cafe"]);
+  assert.equal(rc(rules[0]), "Dining/Cafe");
+});
+
+test("reconcileRenames: a main rename and a sub rename in one save both apply, swaps included", () => {
+  const oldS = settings({ expense: [
+    { id: "c1", name: "Food", subs: [{ id: "s1", name: "X" }, { id: "s2", name: "Y" }] },
+    { id: "c2", name: "Fun", subs: [{ id: "s3", name: "X" }] },
+  ] });
+  const newS = settings({ expense: [
+    { id: "c1", name: "Fun", subs: [{ id: "s1", name: "Y" }, { id: "s2", name: "X" }] },
+    { id: "c2", name: "Food", subs: [{ id: "s3", name: "Z" }] },
+  ] });
+  const records = [
+    { type: "expense", category: "Food", subcategory: "X" },
+    { type: "expense", category: "Food", subcategory: "Y" },
+    { type: "expense", category: "Fun", subcategory: "X" },
+  ];
+  H.reconcileRenames(oldS, newS, records);
+  assert.deepEqual(records.map(rc), ["Fun/Y", "Fun/X", "Food/Z"]);
+});
+
+test("reconcileRenames: swaps in one type leave the other type untouched", () => {
+  const oldS = { expense: [{ id: "c1", name: "A", subs: [] }, { id: "c2", name: "B", subs: [] }], investment: [] };
+  const newS = { expense: [{ id: "c1", name: "B", subs: [] }, { id: "c2", name: "A", subs: [] }], investment: [] };
+  const records = [
+    { type: "investment", category: "A", subcategory: "" },
+    { type: "investment", category: "B", subcategory: "" },
+  ];
+  H.reconcileRenames(oldS, newS, records);
+  assert.deepEqual(records.map((r) => r.category), ["A", "B"]);
+});
+
 
 /* ============================================================ */
 /* makeRateService — getRate + caching                          */

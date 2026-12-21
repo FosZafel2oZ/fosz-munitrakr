@@ -15,6 +15,12 @@
      in place for any renames detected by stable id match. Records and rules
      share the same shape here ({ type, category, subcategory }) and follow
      exactly the same rules.
+     Order-independent: pass 1 decides, for every item, which OLD category
+     (and OLD sub within it) it belongs to by matching its names against the
+     OLD settings only (case-insensitive, trimmed, like findCat/subColor) and
+     works out the new names from the stable ids; pass 2 assigns them. Nothing
+     is written until every item has been decided, so swaps (A<->B) and chains
+     (A->B, B->C) can never merge categories whatever order the lists are in.
      A category or sub without an id (falsy) is never matched on either side:
      id-less entries would all collide under one key and could rename one
      category's (or sub's) items into another's.
@@ -22,50 +28,56 @@
   function reconcileRenames(oldS, newS, records, rules) {
     const lists = [records, rules].filter(Array.isArray);
     if (!lists.length) return;
-    const each = (fn) =>
+    const arr = (x) => (Array.isArray(x) ? x : []);
+    const norm = (s) => String(s == null ? "" : s).trim().toLowerCase();
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const plan = [];
+    ["expense", "investment"].forEach((type) => {
+      const newById = {};
+      arr(newS && newS[type]).forEach((c) => {
+        if (c && c.id) newById[c.id] = c;
+      });
+      // Old categories (with an id) that still exist in the new settings.
+      const oldByName = {};
+      arr(oldS && oldS[type]).forEach((oc) => {
+        if (!oc || !oc.id || !oc.name || !has(newById, oc.id)) return;
+        const k = norm(oc.name);
+        if (!has(oldByName, k)) oldByName[k] = oc;
+      });
+      const subMaps = {};
       lists.forEach((list) =>
         list.forEach((r) => {
-          if (r && typeof r === "object") fn(r);
+          if (!r || typeof r !== "object" || r.type !== type) return;
+          const oc = oldByName[norm(r.category)];
+          if (!oc || !has(oldByName, norm(r.category))) return;
+          const nc = newById[oc.id];
+          let cat = null;
+          let sub = null;
+          if (oc.name !== nc.name && nc.name) cat = nc.name;
+          if (norm(r.subcategory)) {
+            if (!subMaps[oc.id]) {
+              const newSubs = {};
+              arr(nc.subs).forEach((s) => {
+                if (s && s.id) newSubs[s.id] = s;
+              });
+              const byName = {};
+              arr(oc.subs).forEach((os) => {
+                if (!os || !os.id || !os.name || !has(newSubs, os.id)) return;
+                const k = norm(os.name);
+                if (!has(byName, k)) byName[k] = { os, ns: newSubs[os.id] };
+              });
+              subMaps[oc.id] = byName;
+            }
+            const hit = subMaps[oc.id][norm(r.subcategory)];
+            if (hit && hit.os.name !== hit.ns.name && hit.ns.name) sub = hit.ns.name;
+          }
+          if (cat !== null || sub !== null) plan.push([r, cat, sub]);
         })
       );
-    const arr = (x) => (Array.isArray(x) ? x : []);
-    ["expense", "investment"].forEach((type) => {
-      const oldById = {};
-      arr(oldS && oldS[type]).forEach((c) => {
-        if (c && c.id) oldById[c.id] = c;
-      });
-      arr(newS && newS[type]).forEach((nc) => {
-        if (!nc || !nc.id) return;
-        const oc = Object.prototype.hasOwnProperty.call(oldById, nc.id)
-          ? oldById[nc.id]
-          : null;
-        if (!oc) return;
-        if (oc.name && nc.name && oc.name !== nc.name) {
-          each((r) => {
-            if (r.type === type && r.category === oc.name) r.category = nc.name;
-          });
-        }
-        const oldSub = {};
-        arr(oc.subs).forEach((s) => {
-          if (s && s.id) oldSub[s.id] = s;
-        });
-        arr(nc.subs).forEach((ns) => {
-          if (!ns || !ns.id) return;
-          const os = Object.prototype.hasOwnProperty.call(oldSub, ns.id)
-            ? oldSub[ns.id]
-            : null;
-          if (os && os.name && ns.name && os.name !== ns.name) {
-            each((r) => {
-              if (
-                r.type === type &&
-                r.category === nc.name &&
-                r.subcategory === os.name
-              )
-                r.subcategory = ns.name;
-            });
-          }
-        });
-      });
+    });
+    plan.forEach(([r, cat, sub]) => {
+      if (cat !== null) r.category = cat;
+      if (sub !== null) r.subcategory = sub;
     });
   }
 
