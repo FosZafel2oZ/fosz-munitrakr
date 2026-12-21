@@ -1337,10 +1337,10 @@ body.theme-aero .chart-center .muted{color:var(--muted)}
 body.theme-aero .rec-orig.warn{color:var(--out)} /* keep "not counted" red */
 body.theme-aero .modal-overlay{background:rgba(20,60,90,.42);
   -webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
-/* failed-save banner: light glass, red edge and text (dark red reads badly
-   on the light sky) */
+/* failed-save banner: opaque light pink, red edge and text (dark red reads
+   badly on the light sky; opaque so the list never shows through) */
 body.theme-aero .app-toast{
-  background:linear-gradient(180deg,rgba(255,240,242,.97),rgba(255,226,230,.95));
+  background:linear-gradient(180deg,#fff0f2,#ffe2e6);
   border:1px solid rgba(255,90,106,.55);color:#9a1b2c;
   box-shadow:0 10px 24px rgba(160,30,50,.18),inset 0 1px 0 rgba(255,255,255,.9)}
 body.theme-aero .app-toast-x{color:#9a1b2c}
@@ -1509,7 +1509,7 @@ body.theme-yoimiya #recordForm .modal-actions .btn-secondary{--btn-base:#2a1832}
 body.theme-yoimiya .modal-overlay{background:rgba(15,6,20,.6)}
 /* failed-save banner: the night palette with a red edge */
 body.theme-yoimiya .app-toast{
-  background:linear-gradient(180deg,rgba(66,20,34,.97),rgba(52,16,30,.96));
+  background:linear-gradient(180deg,#42142a,#34101e);
   border:1px solid rgba(255,90,106,.55);color:#ffd9d2;
   box-shadow:0 10px 26px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,200,140,.14)}
 body.theme-yoimiya .chart-pct{color:var(--accent-2)}
