@@ -752,7 +752,8 @@ function loadStore() {
   }
 }
 // Returns true when the write landed, false when storage refused it (e.g.
-// full). Most callers ignore the result; runConversion reports it.
+// full). Writers use commitStore() (below), which throws instead; only
+// runConversion and applyBackupData still read this result themselves.
 // Every fin_store write tells the Drive scheduler (changes waiting + 10 s).
 function saveStore() {
   try {
@@ -763,6 +764,59 @@ function saveStore() {
   driveStoreWritten();
   return true;
 }
+
+/* ---- Failed writes are never silent ----
+   commitStore() is saveStore() that throws: when storage refuses the write it
+   first reloads the store (so memory matches what is really saved again) and
+   then throws a StorageFullError. Every route in api() that writes and every
+   direct store writer uses it. showSaveError(err, editorErrorEl) shows one:
+   in the editor's own error line when given (record #modalError, debt
+   #debtError, rule #ruleError — the editor stays open), else in the top
+   banner #appToast. It returns false, showing nothing, for any other error,
+   so a caller's existing handling for those carries on. */
+const SAVE_ERROR_MSG =
+  "Couldn't save. Your phone's storage may be full. Nothing was changed.";
+class StorageFullError extends Error {
+  constructor(message) {
+    super(message || SAVE_ERROR_MSG);
+    this.name = "StorageFullError";
+  }
+}
+function commitStore() {
+  if (saveStore()) return;
+  loadStore();
+  throw new StorageFullError();
+}
+function showSaveError(err, editorErrorEl) {
+  if (!(err instanceof StorageFullError)) return false;
+  if (editorErrorEl) {
+    editorErrorEl.style.color = "";
+    editorErrorEl.textContent = err.message;
+  } else {
+    showAppToast(err.message);
+  }
+  return true;
+}
+// The top banner (index.html #appToast): fixed just under the top bar, above
+// every sheet; ✕ closes it, and it hides itself 6 s after the last message.
+let _appToastTimer = 0;
+function hideAppToast() {
+  clearTimeout(_appToastTimer);
+  _appToastTimer = 0;
+  const t = document.getElementById("appToast");
+  if (t) t.classList.add("hidden");
+}
+function showAppToast(text) {
+  const t = document.getElementById("appToast");
+  const msg = document.getElementById("appToastMsg");
+  if (!t || !msg) return; // an older cached index.html has no banner
+  // Shown first, then filled, so screen readers announce the alert.
+  t.classList.remove("hidden");
+  msg.textContent = text;
+  clearTimeout(_appToastTimer);
+  _appToastTimer = setTimeout(hideAppToast, 6000);
+}
+document.getElementById("appToastClose")?.addEventListener("click", hideAppToast);
 
 function setMode(next) {
   if (next !== "finance" && next !== "debt") return;
@@ -837,7 +891,7 @@ async function api(path, method = "GET", body) {
   if (path === "/account" && method === "PUT") {
     if (typeof body.displayName === "string" && body.displayName.trim())
       store.profile.displayName = body.displayName.trim().slice(0, 40);
-    saveStore();
+    commitStore();
     return { displayName: store.profile.displayName };
   }
   // ----- settings -----
@@ -863,7 +917,7 @@ async function api(path, method = "GET", body) {
       store.settings.currencies = [store.settings.defaultCurrency];
     if (!store.settings.currencies.includes(store.settings.defaultCurrency))
       store.settings.currencies.unshift(store.settings.defaultCurrency);
-    saveStore();
+    commitStore();
     return store.settings;
   }
   // ----- records -----
@@ -885,7 +939,7 @@ async function api(path, method = "GET", body) {
     await attachConversion(r, body.manualRate);
     const rec = { id: uid(), ...r, createdAt: Date.now(), updatedAt: Date.now() };
     store.records.push(rec);
-    saveStore();
+    commitStore();
     return rec;
   }
   if (path.startsWith("/records/") && path !== "/records/bulk") {
@@ -893,23 +947,28 @@ async function api(path, method = "GET", body) {
     const idx = store.records.findIndex((x) => x.id === id);
     if (method === "DELETE") {
       if (idx > -1) store.records.splice(idx, 1);
-      saveStore();
+      commitStore();
       return { ok: true };
     }
     if (method === "PUT") {
       if (idx === -1) throw new Error("Record not found");
       const r = sanitizeRecord(body);
       await attachConversion(r, body.manualRate);
-      store.records[idx] = {
-        ...store.records[idx], ...r, updatedAt: Date.now(),
+      // The rate fetch can take seconds and any other save reloads the
+      // global store meanwhile: re-read it and re-find the record by id.
+      loadStore();
+      const at = store.records.findIndex((x) => x.id === id);
+      if (at === -1) throw new Error("Record not found");
+      store.records[at] = {
+        ...store.records[at], ...r, updatedAt: Date.now(),
         convertedAmount: r.convertedAmount,
         convertedCurrency: r.convertedCurrency,
         rate: r.rate, rateDate: r.rateDate,
         rateUnavailable: r.rateUnavailable,
         manualRate: r.manualRate,
       };
-      saveStore();
-      return store.records[idx];
+      commitStore();
+      return store.records[at];
     }
   }
   if (path === "/records/bulk" && method === "POST") {
@@ -928,7 +987,7 @@ async function api(path, method = "GET", body) {
         if (ids.includes(r.id)) Object.assign(r, patch, { updatedAt: Date.now() });
       });
     }
-    saveStore();
+    commitStore();
     return { ok: true };
   }
   throw new Error("Unsupported operation");
@@ -1045,8 +1104,9 @@ async function enterApp() {
   // Show existing records ASAP — don't block first paint on processRecurring.
   await loadRecords();
   // Run recurring backfill in the background. If it generates anything new,
-  // re-render the records list and the dashboard banner. Errors are
-  // swallowed (they would be no-ops at the data layer anyway).
+  // re-render the records list and the dashboard banner. A save refused by
+  // full storage shows the top banner (inside processRecurring) and the run
+  // carries on here; other errors are swallowed (no-ops at the data layer).
   (async () => {
     try {
       await processRecurring();
@@ -1119,7 +1179,14 @@ async function processRecurring() {
       applyEndChecks(d.rule);
     }
   }
-  saveStore();
+  // Storage full: nothing is lost — the store reloads, so the rules keep
+  // their old bookmarks and the next launch generates the same records again.
+  // One banner for the whole run (not one per record).
+  try {
+    commitStore();
+  } catch (err) {
+    if (!showSaveError(err)) throw err;
+  }
 }
 
 async function loadRecords() {
@@ -2092,10 +2159,16 @@ $("#msDelete").addEventListener("click", async () => {
   if (!selected.size) return;
   if (!confirm("Delete " + selected.size + " record(s)? This can't be undone."))
     return;
-  await api("/records/bulk", "POST", {
-    action: "delete",
-    ids: [...selected],
-  });
+  // Storage full: nothing was deleted — banner, and the selection stays.
+  try {
+    await api("/records/bulk", "POST", {
+      action: "delete",
+      ids: [...selected],
+    });
+  } catch (err) {
+    if (showSaveError(err)) return;
+    throw err;
+  }
   exitMulti();
   await loadRecords();
 });
@@ -2104,11 +2177,16 @@ $("#msType").addEventListener("click", async () => {
   const ids = [...selected];
   const sel = records.filter((r) => ids.includes(r.id));
   const allExp = sel.every((r) => r.type === "expense");
-  await api("/records/bulk", "POST", {
-    action: "update",
-    ids,
-    type: allExp ? "investment" : "expense",
-  });
+  try {
+    await api("/records/bulk", "POST", {
+      action: "update",
+      ids,
+      type: allExp ? "investment" : "expense",
+    });
+  } catch (err) {
+    if (showSaveError(err)) return;
+    throw err;
+  }
   exitMulti();
   await loadRecords();
 });
@@ -2396,12 +2474,18 @@ $("#bulkApply").addEventListener("click", async () => {
   const subcategory = $("#bulkSub").value.trim();
   if (!category)
     return ($("#bulkModalError").textContent = "Select a category");
-  await api("/records/bulk", "POST", {
-    action: "update",
-    ids: [...selected],
-    category,
-    subcategory,
-  });
+  // Storage full: the banner shows over the sheet, which stays open.
+  try {
+    await api("/records/bulk", "POST", {
+      action: "update",
+      ids: [...selected],
+      category,
+      subcategory,
+    });
+  } catch (err) {
+    if (showSaveError(err)) return;
+    throw err;
+  }
   $("#bulkModal").classList.add("hidden");
   syncModalLock();
   exitMulti();
@@ -2648,8 +2732,9 @@ function renderIconPickers() {
     }
   });
 }
-// saveStore() swallows storage errors (e.g. localStorage full), so read the
-// saved copy back to confirm the pick (and picture) really landed.
+// persistSettings() swallows a failed save (api() throws StorageFullError
+// when storage is full), so read the saved copy back to confirm the pick (and
+// picture) really landed.
 function _iconChoiceSaved(p, choice, pic) {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
@@ -2722,8 +2807,8 @@ ICON_PICKERS.forEach((p) => {
 /* ---- Card accent picker (Settings → Theme): main category colour on records ----
    Four radio tiles (#accentPick); a tap applies at once like the theme: it
    saves through PUT /settings and re-renders the lists. If the save fails
-   (it throws, or the read-back shows it didn't land — saveStore() swallows
-   storage errors) the whole in-memory settings go back to the copy from
+   (api() throws — StorageFullError when storage is full — or the read-back
+   shows it didn't land) the whole in-memory settings go back to the copy from
    before the tap (like persistCategories) — not only the choice: the payload
    also carried unsaved page edits (currency list, FX markup, share language)
    that must not linger in `settings` — and #accentMsg says so.
@@ -2937,12 +3022,21 @@ const Fireworks = (() => {
 $("#setTheme") &&
   $("#setTheme").addEventListener("change", async (e) => {
     const t = e.target.value;
+    const prev = settings.theme || "default";
     settings.theme = t;
     applyTheme(t);
     try {
       settings = await api("/settings", "PUT", buildSettingsPayload());
       syncDraftsFromSettings();
-    } catch {}
+    } catch (err) {
+      // Storage full: back to the saved theme (the banner says nothing
+      // changed); any other failure keeps the old quiet behaviour.
+      if (showSaveError(err)) {
+        settings.theme = prev;
+        applyTheme(prev);
+        e.target.value = prev;
+      }
+    }
     refresh();
   });
 $("#viewAllBtn").addEventListener("click", () => showView("records"));
@@ -3518,6 +3612,7 @@ $("#saveCurrencies").addEventListener("click", async () => {
     $("#curMsg").textContent = "Currencies saved.";
     afterCurrencySave(prevDef);
   } catch (err) {
+    if (showSaveError(err)) return; // storage full: the top banner, no "saved"
     $("#curMsg").style.color = "";
     $("#curMsg").textContent = err.message;
   }
@@ -4051,7 +4146,12 @@ function buildSplitPersonMenu() {
     loadStore();
     const newId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
     store.settings.people.push({ id: newId, name, color, icon: "person" });
-    saveStore();
+    try {
+      commitStore();
+    } catch (err) {
+      if (showSaveError(err)) return; // storage full: banner, form stays as typed
+      throw err;
+    }
     document.getElementById("splitNewPersonName").value = "";
     form.classList.add("hidden");
     splitPeople.push({ personId: newId, amount: null });
@@ -4102,7 +4202,12 @@ function buildSplitPersonMenu() {
     loadStore();
     const newId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
     store.settings.people.push({ id: newId, name, color, icon: "person" });
-    saveStore();
+    try {
+      commitStore();
+    } catch (err) {
+      if (showSaveError(err)) return; // storage full: banner, form stays as typed
+      throw err;
+    }
     document.getElementById("paidByNewPersonName").value = "";
     form.classList.add("hidden");
     paidByPersonId = newId;
@@ -4170,8 +4275,9 @@ async function paidByPreflightError(personId, payload) {
 
 // The save: `entered` = { personId, date, amount, currency, notes } (I owe
 // personId `amount`). Converts first, then plans via planPaidBy against the
-// balance as of the entered date and pushes the record(s) in ONE saveStore()
-// — same atomicity convention as split-bill lends.
+// balance as of the entered date and pushes the record(s) in ONE commitStore()
+// — same atomicity convention as split-bill lends. Storage full throws
+// StorageFullError (nothing written) to the record submit.
 async function savePaidByDebts(entered) {
   try { await attachConversion(entered); } catch (_e) { entered.rateUnavailable = true; }
   loadStore();
@@ -4192,7 +4298,7 @@ async function savePaidByDebts(entered) {
     r.updatedAt = base + i;
     store.debts.push(r);
   });
-  saveStore();
+  commitStore();
 }
 
 $("#recordForm").addEventListener("submit", async (e) => {
@@ -4328,8 +4434,16 @@ $("#recordForm").addEventListener("submit", async (e) => {
       const colors = $$("#newColorList .nc-row .nc-swatch").map(
         (b) => b.dataset.color
       );
+      // A refused save must not leave the new category in memory (a second
+      // Save would add its sub twice): back to the copy from before.
+      const settingsBefore = JSON.parse(JSON.stringify(settings));
       applyNewToSettings(pendingNew, colors);
-      settings = await api("/settings", "PUT", settings);
+      try {
+        settings = await api("/settings", "PUT", settings);
+      } catch (err) {
+        settings = settingsBefore;
+        throw err;
+      }
       pendingNew = null;
     }
     let savedRecord = null;
@@ -4348,7 +4462,7 @@ $("#recordForm").addEventListener("submit", async (e) => {
     }
     // Split paid by me: one "lend" debt per participant (independent records — no links).
     if (splitPlan && splitPlan.lends) {
-      // Convert everything first, then persist all debts in ONE saveStore()
+      // Convert everything first, then persist all debts in ONE commitStore()
       // so a mid-loop interruption can't leave a partial split behind.
       const newDebts = [];
       for (const part of splitPlan.lends) {
@@ -4372,10 +4486,10 @@ $("#recordForm").addEventListener("submit", async (e) => {
         d.updatedAt = base + i;
         store.debts.push(d);
       });
-      saveStore();
+      commitStore();
     }
     // Paid by someone else: net a debt against the payer, silently, batched
-    // in one saveStore() — same atomicity convention as split-bill debts.
+    // in one commitStore() — same atomicity convention as split-bill debts.
     if (paidByOn) {
       const myName = (store.profile && store.profile.displayName) || "Me";
       const autoTag = "Paid for " + myName + " — " + payload.category + " " +
@@ -4414,7 +4528,10 @@ $("#recordForm").addEventListener("submit", async (e) => {
     closeModal();
     await loadRecords();
   } catch (err) {
-    $("#modalError").textContent = err.message;
+    // Storage full (any step): the approved message in #modalError, the
+    // editor stays open as typed. (A later step failing after the record
+    // landed is handled the same way for now.)
+    if (!showSaveError(err, $("#modalError"))) $("#modalError").textContent = err.message;
   }
 });
 $("#deleteBtn").addEventListener("click", async () => {
@@ -4424,7 +4541,8 @@ $("#deleteBtn").addEventListener("click", async () => {
     closeModal();
     await loadRecords();
   } catch (err) {
-    $("#modalError").textContent = err.message;
+    // Storage full: nothing deleted — the top banner, the editor stays open.
+    if (!showSaveError(err)) $("#modalError").textContent = err.message;
   }
 });
 // Duplicate: reopen the form as a fresh Add pre-filled with what's on screen
@@ -5856,9 +5974,10 @@ async function saveCatOrder(type, order) {
 }
 /* Save one type's category list through the same path every settings save
    uses (PUT /settings, where reconcileRenames renames existing records), then
-   read the store back to confirm it landed — saveStore() swallows storage
-   errors. The payload is the SAVED settings with only this type's list
-   replaced — never buildSettingsPayload(), whose DOM drafts (currency list,
+   read the store back to confirm it landed (a second check: api() already
+   throws StorageFullError when storage is full). The payload is the SAVED
+   settings with only this type's list replaced — never
+   buildSettingsPayload(), whose DOM drafts (currency list,
    FX markup, share language…) would commit other sections' unsaved edits.
    On failure the in-memory settings go back to the saved copy and nothing
    else changes. On success only this type's draft is resynced (other
@@ -6277,6 +6396,7 @@ $("#saveUserName")?.addEventListener("click", async () => {
       msg.textContent = "Saved.";
     }
   } catch (err) {
+    if (showSaveError(err)) return; // storage full: the top banner, no "Saved."
     if (msg) {
       msg.style.color = "";
       msg.textContent = err.message;
@@ -6297,6 +6417,7 @@ $("#saveDebtShareLanguage")?.addEventListener("click", async () => {
       msg.textContent = "Saved.";
     }
   } catch (err) {
+    if (showSaveError(err)) return; // storage full: the top banner, no "Saved."
     if (msg) {
       msg.style.color = "";
       msg.textContent = err.message;
@@ -6317,6 +6438,7 @@ $("#saveFxMarkup")?.addEventListener("click", async () => {
         : "Markup off.";
     }
   } catch (err) {
+    if (showSaveError(err)) return; // storage full: the top banner
     if (msg) { msg.style.color = ""; msg.textContent = err.message; }
   }
 });
@@ -6335,6 +6457,7 @@ $("#saveDefCurrency").addEventListener("click", async () => {
       "Default currency set to " + settings.defaultCurrency + ".";
     afterCurrencySave(prevDef);
   } catch (err) {
+    if (showSaveError(err)) return; // storage full: the top banner
     $("#defCurrencyMsg").style.color = "";
     $("#defCurrencyMsg").textContent = err.message;
   }
@@ -6773,7 +6896,11 @@ function togglePauseRule(ruleId) {
     rule.paused = true;
     rule.updatedAt = new Date().toISOString();
   }
-  saveStore();
+  try {
+    commitStore();
+  } catch (err) {
+    if (!showSaveError(err)) throw err; // storage full: banner, rule unchanged
+  }
   renderRecurringSection();
 }
 
@@ -7068,7 +7195,13 @@ async function saveRuleFromModal(draft, isNew) {
     const idx = store.settings.recurring.findIndex((r) => r.id === draft.id);
     if (idx >= 0) store.settings.recurring[idx] = draft;
   }
-  saveStore();
+  try {
+    commitStore();
+  } catch (e) {
+    // Storage full: nothing saved — the editor stays open as typed.
+    if (showSaveError(e, err)) return;
+    throw e;
+  }
   closeRuleModal();
 
   // Re-run processRecurring so any newly-due occurrences materialize now
@@ -7112,7 +7245,13 @@ function deleteRuleFromModal(draft) {
   if (!confirm("Delete this rule? Records it already generated will be kept.")) return;
   loadStore();
   store.settings.recurring = store.settings.recurring.filter((r) => r.id !== draft.id);
-  saveStore();
+  try {
+    commitStore();
+  } catch (err) {
+    // Storage full: nothing deleted — the top banner, the editor stays open.
+    if (showSaveError(err)) return;
+    throw err;
+  }
   renderRecurringSection();
   closeRuleModal();
 }
@@ -7197,36 +7336,51 @@ function renderConfirmBanner() {
   if (sa) sa.addEventListener("click", skipAllPending);
 }
 
+// Banner Confirm / Skip resolve true when the entry left the queue, false
+// when it stayed (storage full: the top banner shows and the rule is
+// unchanged), so Confirm all / Skip all stop instead of looping forever.
 async function confirmPending(idx) {
   const p = pendingConfirmations[idx];
-  if (!p) return;
+  if (!p) return false;
   loadStore();
   const rule = store.settings.recurring.find((r) => r.id === p.ruleId);
-  if (!rule) { pendingConfirmations.splice(idx, 1); renderConfirmBanner(); return; }
+  if (!rule) { pendingConfirmations.splice(idx, 1); renderConfirmBanner(); return true; }
   const rec = buildRecordFromRule(rule, p.dueDate);
   try { await attachConversion(rec); } catch (_e) { rec.rateUnavailable = true; }
   store.records.push(rec);
   rule.lastGeneratedDate = p.dueDate;
   rule.occurrenceCount = (rule.occurrenceCount || 0) + 1;
   applyEndChecks(rule);
-  saveStore();
+  try {
+    commitStore();
+  } catch (err) {
+    if (showSaveError(err)) return false;
+    throw err;
+  }
   pendingConfirmations.splice(idx, 1);
   await loadRecords();
   renderConfirmBanner();
+  return true;
 }
 
 function skipPending(idx) {
   const p = pendingConfirmations[idx];
-  if (!p) return;
+  if (!p) return false;
   loadStore();
   const rule = store.settings.recurring.find((r) => r.id === p.ruleId);
-  if (!rule) { pendingConfirmations.splice(idx, 1); renderConfirmBanner(); return; }
+  if (!rule) { pendingConfirmations.splice(idx, 1); renderConfirmBanner(); return true; }
   rule.lastGeneratedDate = p.dueDate;
   rule.occurrenceCount = (rule.occurrenceCount || 0) + 1;
   applyEndChecks(rule);
-  saveStore();
+  try {
+    commitStore();
+  } catch (err) {
+    if (showSaveError(err)) return false;
+    throw err;
+  }
   pendingConfirmations.splice(idx, 1);
   renderConfirmBanner();
+  return true;
 }
 
 function editPending(idx) {
@@ -7258,7 +7412,7 @@ function editPending(idx) {
         store.records[recIdx].manual = true;
       }
     }
-    saveStore();
+    commitStore(); // storage full throws to the record submit
     // Remove this pending entry — find by ruleId+dueDate (idx may have drifted).
     const removeAt = pendingConfirmations.findIndex(
       (x) => x.ruleId === p.ruleId && x.dueDate === p.dueDate
@@ -7273,10 +7427,10 @@ function editPending(idx) {
 }
 
 async function confirmAllPending() {
-  while (pendingConfirmations.length) await confirmPending(0);
+  while (pendingConfirmations.length) if (!(await confirmPending(0))) break;
 }
 function skipAllPending() {
-  while (pendingConfirmations.length) skipPending(0);
+  while (pendingConfirmations.length) if (!skipPending(0)) break;
 }
 
 /* ---- "Make this recurring" sub-form in Add Record modal (Task 12) ---- */
@@ -7378,7 +7532,13 @@ function setRecRecurringSection(record) {
       const idx = store.records.findIndex((r) => r.id === record.id);
       if (idx >= 0) {
         delete store.records[idx].ruleId;
-        saveStore();
+        try {
+          commitStore();
+        } catch (err) {
+          // Storage full: the link stays — the top banner, the warning stays.
+          if (showSaveError(err)) return;
+          throw err;
+        }
       }
       // Hide orphan, fall through to State A.
       orphanEl.classList.add("hidden");
@@ -7438,7 +7598,7 @@ async function createRuleFromAddRecord(savedRecord, isRecreate) {
     if (!isRecreate) store.records[recIdx].manual = true;
   }
   store.settings.recurring.push(rule);
-  saveStore();
+  commitStore(); // storage full throws to the record submit
 }
 
 /* Mode switcher: tapping the title (or the header icon) toggles modes. */
@@ -7551,27 +7711,49 @@ function renderPeopleSection() {
     const nameIn  = row.querySelector('input[type="text"]');
     const delBtn  = row.querySelector(".pp-del");
 
+    // Every edit re-reads the store and re-finds this person by id — the `p`
+    // captured at render time goes stale as soon as anything else saves (a
+    // write through it would put back an old copy of the whole store) —
+    // changes that fresh copy and commits it. Storage full: the top banner,
+    // and the list is redrawn from what is saved. Returns the fresh person,
+    // or null when nothing was saved.
+    const editPerson = (change) => {
+      loadStore();
+      const fresh = (store.settings.people || []).find((x) => x.id === p.id);
+      if (!fresh) { renderPeopleSection(); return null; } // deleted meanwhile
+      change(fresh);
+      try {
+        commitStore();
+      } catch (err) {
+        if (!showSaveError(err)) throw err;
+        renderPeopleSection();
+        return null;
+      }
+      return fresh;
+    };
     colorIn.addEventListener("change", () => {
-      p.color = colorIn.value;
-      iconBtn.style.background = p.color;
-      saveStore();
+      const fresh = editPerson((x) => { x.color = colorIn.value; });
+      if (fresh) iconBtn.style.background = fresh.color;
     });
     nameIn.addEventListener("change", () => {
-      p.name = nameIn.value.trim() || "(unnamed)";
-      nameIn.value = p.name;
-      saveStore();
+      const fresh = editPerson((x) => { x.name = nameIn.value.trim() || "(unnamed)"; });
+      if (fresh) nameIn.value = fresh.name;
     });
     iconBtn.addEventListener("click", () => {
       openPersonIconPicker(p.icon || "person", (next) => {
-        p.icon = next;
-        iconBtn.innerHTML = personIconSvg(p.icon);
-        saveStore();
+        const fresh = editPerson((x) => { x.icon = next; });
+        if (fresh) iconBtn.innerHTML = personIconSvg(fresh.icon);
       });
     });
     delBtn.addEventListener("click", () => {
       if (!confirm("Delete this person? Their debt records will remain but become orphaned.")) return;
+      loadStore();
       store.settings.people = store.settings.people.filter((x) => x.id !== p.id);
-      saveStore();
+      try {
+        commitStore();
+      } catch (err) {
+        if (!showSaveError(err)) throw err; // storage full: banner, person stays
+      }
       renderPeopleSection();
     });
 
@@ -7619,7 +7801,12 @@ function _paintNewPersonIconTile() {
       id: "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
       name, color, icon: _newPersonIconId,
     });
-    saveStore();
+    try {
+      commitStore();
+    } catch (err) {
+      if (showSaveError(err)) return; // storage full: banner, the row stays as typed
+      throw err;
+    }
     document.getElementById("newPersonName").value = "";
     _newPersonIconId = "person";
     _paintNewPersonIconTile();
@@ -7848,7 +8035,12 @@ function setDebtPerson(id) {
     loadStore();
     const newId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
     store.settings.people.push({ id: newId, name, color, icon: "person" });
-    saveStore();
+    try {
+      commitStore();
+    } catch (err) {
+      if (showSaveError(err)) return; // storage full: banner, form stays as typed
+      throw err;
+    }
     document.getElementById("dbtNewPersonName").value = "";
     form.classList.add("hidden");
     buildDebtPersonMenu();
@@ -7919,6 +8111,11 @@ async function saveDebtFromModal() {
     delete updated.convertedAmount; delete updated.convertedCurrency;
     delete updated.rate; delete updated.rateDate; delete updated.rateUnavailable; delete updated.manualRate;
     try { await attachConversion(updated); } catch (_e) { updated.rateUnavailable = true; }
+    // The rate fetch can take seconds and any other save reloads the global
+    // store meanwhile: re-read it and re-find the debt by id.
+    loadStore();
+    const at = store.debts.findIndex((d) => d.id === existing.id);
+    if (at === -1) { err.textContent = "Debt not found."; return; }
 
     // Overshoot guard — blocks edits that would have triggered the split modal on Add.
     if (wouldOvershoot(store.debts, updated, defaultCurrency)) {
@@ -7926,8 +8123,13 @@ async function saveDebtFromModal() {
       return;
     }
 
-    store.debts[idx] = updated;
-    saveStore();
+    store.debts[at] = updated;
+    try {
+      commitStore();
+    } catch (e) {
+      if (showSaveError(e, err)) return; // storage full: the editor stays open
+      throw e;
+    }
     closeDebtModal();
     rerenderActiveDebtView();
     return;
@@ -7954,7 +8156,12 @@ async function saveDebtFromModal() {
 
   const plan = planSplit(entered, balanceBeforeSigned, defaultCurrency);
   if (!plan.split) {
-    insertSingleDebt(plan.a);
+    try {
+      insertSingleDebt(plan.a);
+    } catch (e) {
+      if (showSaveError(e, err)) return; // storage full: the editor stays open
+      throw e;
+    }
     closeDebtModal();
     rerenderActiveDebtView();
     return;
@@ -7969,7 +8176,7 @@ function insertSingleDebt(rec) {
   rec.createdAt = now;
   rec.updatedAt = now;
   store.debts.push(rec);
-  saveStore();
+  commitStore(); // storage full throws StorageFullError (nothing written)
 }
 
 function rerenderActiveDebtView() {
@@ -8036,7 +8243,15 @@ function openSplitConfirmModal(plan, defaultCurrency, personId) {
     });
     loadStore();
     store.debts.push(recA, recB);
-    saveStore();
+    try {
+      commitStore();
+    } catch (e) {
+      // Storage full: both halves are one write, so neither landed — back
+      // to the debt editor, still as typed, with the message in #debtError.
+      if (!showSaveError(e, document.getElementById("debtError"))) throw e;
+      closeSplitConfirmModal();
+      return;
+    }
     closeSplitConfirmModal();
     closeDebtModal();
     rerenderActiveDebtView();
@@ -8059,7 +8274,13 @@ function deleteDebtFromModal() {
   if (!confirm("Delete this debt record?")) return;
   loadStore();
   store.debts = store.debts.filter((d) => d.id !== editingDebtId);
-  saveStore();
+  try {
+    commitStore();
+  } catch (err) {
+    // Storage full: nothing deleted — the top banner, the editor stays open.
+    if (showSaveError(err)) return;
+    throw err;
+  }
   closeDebtModal();
   if (currentView === "dashboard" && currentMode === "debt") {
     renderDebtDashboard();
@@ -8653,7 +8874,13 @@ document.getElementById("dbtMsDelete")?.addEventListener("click", () => {
   if (!confirm("Delete " + debtSelected.size + " debt record(s)? This can't be undone.")) return;
   loadStore();
   store.debts = (store.debts || []).filter((d) => !debtSelected.has(d.id));
-  saveStore();
+  try {
+    commitStore();
+  } catch (err) {
+    // Storage full: nothing deleted — the top banner, the selection stays.
+    if (showSaveError(err)) return;
+    throw err;
+  }
   debtSelected.clear();
   // Stay in multi-select mode but re-render
   rerenderActiveDebtView();

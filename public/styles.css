@@ -408,6 +408,31 @@ body.no-dock .multi-bar{bottom:calc(28px + var(--safe-b))}
 .sync-bubble.err{border-color:var(--out)}
 .sync-bubble-sub{display:block;color:var(--muted);font-size:13px;margin-top:2px}
 
+/* Failed-save banner (#appToast, shown by showSaveError): fixed just under
+   the top bar, so it never covers the bar's buttons; above every sheet
+   (.modal-overlay is z 20) and the sync bubble (15). Mockup B, middle. */
+.app-toast{position:fixed;z-index:30;
+  top:calc(var(--topbar-h,calc(72px + var(--safe-t))) + 6px);
+  left:max(12px,calc((100vw - 560px)/2 + 12px));
+  right:max(12px,calc((100vw - 560px)/2 + 12px));
+  display:flex;gap:10px;align-items:flex-start;
+  padding:11px 6px 11px 14px;border-radius:14px;
+  font-size:13px;font-weight:600;line-height:1.4;
+  background:#3a1820;border:1px solid rgba(255,107,129,.5);color:#ffd5dc;
+  box-shadow:0 10px 26px rgba(0,0,0,.45);
+  animation:appToastIn .22s ease-out}
+.app-toast-ico{flex-shrink:0}
+.app-toast-msg{flex:1;min-width:0}
+/* 36px tap target; the negative margins keep the ✕ on the text line */
+.app-toast-x{flex-shrink:0;width:36px;height:36px;margin:-9px 0 -9px auto;
+  display:flex;align-items:center;justify-content:center;
+  color:var(--muted);font-size:14px;border-radius:10px}
+.app-toast-x:active{background:rgba(255,255,255,.08)}
+@keyframes appToastIn{from{transform:translateY(-8px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion: reduce){
+  .app-toast{animation:none}
+}
+
 .view{padding:0 18px}
 
 /* ---------- DASHBOARD ---------- */
@@ -1312,6 +1337,14 @@ body.theme-aero .chart-center .muted{color:var(--muted)}
 body.theme-aero .rec-orig.warn{color:var(--out)} /* keep "not counted" red */
 body.theme-aero .modal-overlay{background:rgba(20,60,90,.42);
   -webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
+/* failed-save banner: light glass, red edge and text (dark red reads badly
+   on the light sky) */
+body.theme-aero .app-toast{
+  background:linear-gradient(180deg,rgba(255,240,242,.97),rgba(255,226,230,.95));
+  border:1px solid rgba(255,90,106,.55);color:#9a1b2c;
+  box-shadow:0 10px 24px rgba(160,30,50,.18),inset 0 1px 0 rgba(255,255,255,.9)}
+body.theme-aero .app-toast-x{color:#9a1b2c}
+body.theme-aero .app-toast-x:active{background:rgba(255,90,106,.12)}
 body.theme-aero .chart-pct{color:var(--accent)}
 body.theme-aero .empty{color:var(--muted)}
 body.theme-aero .filter-opt,
@@ -1474,6 +1507,11 @@ body.theme-yoimiya #msDelete:not([disabled]){
   box-shadow:0 8px 22px rgba(160,30,20,.45),inset 0 1px 0 rgba(255,200,140,.18)}
 body.theme-yoimiya #recordForm .modal-actions .btn-secondary{--btn-base:#2a1832}
 body.theme-yoimiya .modal-overlay{background:rgba(15,6,20,.6)}
+/* failed-save banner: the night palette with a red edge */
+body.theme-yoimiya .app-toast{
+  background:linear-gradient(180deg,rgba(66,20,34,.97),rgba(52,16,30,.96));
+  border:1px solid rgba(255,90,106,.55);color:#ffd9d2;
+  box-shadow:0 10px 26px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,200,140,.14)}
 body.theme-yoimiya .chart-pct{color:var(--accent-2)}
 
 /* ---- Recurring rules section ---- */
