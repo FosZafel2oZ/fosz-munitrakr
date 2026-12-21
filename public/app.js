@@ -24,6 +24,10 @@ let editingId = null;
 let modalType = "expense";
 let pendingNew = null; // [{kind, type, category, name}] awaiting colour pick
 let _colourDetourAt = 0; // when the colour detour last opened its panel (0 = none)
+// The record editor session: bumped by every openModal and closeModal, so a
+// save that awaited something can tell the editor it started from is gone
+// (closed, or another record opened) — submitRecordForm.
+let _recordSession = 0;
 let selected = new Set();
 let settingsDraft = null;
 let catTypeTab = "expense";
@@ -1209,30 +1213,34 @@ async function enterApp() {
    Phase 3: if a restore replaced the data meanwhile (storeGeneration), drop
             everything. Otherwise reload the store, re-find each rule by id and
             drop its drafts when it is gone, paused or changed in any way since
-            Phase 1 (draftStillValid — the next run regenerates what is still
+            Phase 1 (draftDropReason — the next run regenerates what is still
             due). Push the rest into the fresh store, advance the fresh rules,
-            save once. */
-function processRecurring(source = "boot") {
+            save once. When a rule had CHANGED (not gone or paused), queue one
+            fresh run so its records don't wait for the next launch; that run
+            (noRequeue) never queues another. */
+function processRecurring(source = "boot", noRequeue = false) {
   if (source === "boot") {
     if (recurringProcessedThisBoot) return Promise.resolve();
     recurringProcessedThisBoot = true;
   }
   if (_recurringNext) {
     // A fresh run is already queued: share it. A rule Save among its callers
-    // gets the rule Save's failure text.
+    // gets the rule Save's failure text; a re-queue among them (see
+    // recurringRun) stops it re-queuing again.
     if (source === "rule") _recurringNext.source = "rule";
+    if (noRequeue) _recurringNext.noRequeue = true;
     return _recurringNext.promise;
   }
   if (_recurringRun) {
-    const next = { source };
+    const next = { source, noRequeue };
     next.promise = _recurringRun.catch(() => {}).then(() => {
       _recurringNext = null;
-      return processRecurring(next.source === "rule" ? "rule" : "queued");
+      return processRecurring(next.source === "rule" ? "rule" : "queued", next.noRequeue);
     });
     _recurringNext = next;
     return next.promise;
   }
-  const run = recurringRun(source).finally(() => {
+  const run = recurringRun(source, noRequeue).finally(() => {
     if (_recurringRun === run) _recurringRun = null;
   });
   _recurringRun = run;
@@ -1243,7 +1251,7 @@ function processRecurring(source = "boot") {
 const RULE_RUN_FAILED =
   "Saved the rule, but couldn't add its records. Your phone's storage may be full.";
 
-async function recurringRun(source) {
+async function recurringRun(source, noRequeue) {
   const gen = storeGeneration;
   loadStore();
   const today = ymd(new Date());
@@ -1291,9 +1299,14 @@ async function recurringRun(source) {
     byRule.set(d.ruleId, arr);
   }
   let added = 0;
+  let changed = false; // drafts dropped because their rule changed meanwhile
   for (const [ruleId, list] of byRule) {
     const rule = store.settings.recurring.find((r) => r.id === ruleId);
-    if (!recDraftStillValid(rule, list[0].snap)) continue; // gone / paused / changed
+    const dropped = recDraftDropReason(rule, list[0].snap); // gone / paused / changed
+    if (dropped) {
+      if (dropped === "changed") changed = true;
+      continue;
+    }
     // Sort by date ascending so applyEndChecks "stops at the cap" lands right.
     list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     for (const d of list) {
@@ -1303,18 +1316,26 @@ async function recurringRun(source) {
       added++;
     }
   }
-  if (!added) return;
   // Storage full: nothing is lost — the store reloads, so the rules keep
   // their old bookmarks and the next run generates the same records again.
   // One banner for the whole run (not one per record); the launch run says
   // "Couldn't save…", a rule Save's re-run says the rule saved but its
   // records didn't. The run carries on (resolves) either way.
-  try {
-    commitStore();
-  } catch (err) {
-    if (!(err instanceof StorageFullError)) throw err;
-    showAppToast(source === "rule" ? RULE_RUN_FAILED : err.message);
+  if (added) {
+    try {
+      commitStore();
+    } catch (err) {
+      if (!(err instanceof StorageFullError)) throw err;
+      showAppToast(source === "rule" ? RULE_RUN_FAILED : err.message);
+      return; // no fresh run: it would fail the same way
+    }
   }
+  // Drafts dropped because their rule changed meanwhile (an edit, a rename):
+  // what is still due from the rule as it is now would otherwise wait for
+  // the next launch. Queue ONE fresh run behind this one (single flight; not
+  // awaited — it starts when this run ends). That run, and any run it is
+  // shared with, never re-queues, so a rule that keeps changing can't loop.
+  if (changed && !noRequeue) processRecurring("queued", true).catch(() => {});
 }
 
 // v102 re-check helpers from recurring.js. Transition guard for a mixed
@@ -1323,6 +1344,10 @@ async function recurringRun(source) {
 // re-check, advance as before) instead of throwing.
 const recRuleSnapshot = typeof ruleSnapshot === "function" ? ruleSnapshot : (r) => JSON.stringify(r);
 const recDraftStillValid = typeof draftStillValid === "function" ? draftStillValid : (r) => !!r;
+// Older recurring.js: a dropped draft reads as "gone" (no fresh run queued).
+const recDraftDropReason = typeof draftDropReason === "function"
+  ? draftDropReason
+  : (r, snap) => (recDraftStillValid(r, snap) ? null : "gone");
 const recPendingStillDue = typeof pendingStillDue === "function" ? pendingStillDue : (r) => !!r;
 const recRecordMatchesRule = typeof recordMatchesRule === "function" ? recordMatchesRule : () => true;
 const recAdvanceRule = typeof advanceRule === "function" ? advanceRule : (rule, date) => {
@@ -3889,6 +3914,7 @@ $("#saveCurrencies").addEventListener("click", async () => {
 // starts today, unsaved, and unlinked.
 function openModal(record, prefill) {
   const src = record || prefill;
+  _recordSession++;
   editingId = record ? record.id : null;
   modalType = src ? src.type : activeType;
   pendingNew = null;
@@ -3943,6 +3969,7 @@ function openModal(record, prefill) {
 }
 function closeModal() {
   $("#modal").classList.add("hidden");
+  _recordSession++;
   editingId = null;
   pendingNew = null;
   _colourDetourAt = 0;
@@ -4152,9 +4179,26 @@ document.getElementById("fab").addEventListener("click", () => {
     openModal(null);
   }
 });
-$("#modalClose").addEventListener("click", closeModal);
+// While a record save runs (runSave on #saveBtn) the editor can't be closed
+// or left: the ✕ (and with it Escape, which skips a disabled
+// [data-sheet-close]), Duplicate and Delete are disabled; a backdrop tap and
+// the "Edit rule" link do nothing. syncRecordEditorBusy runs when the save
+// starts and again when it settles (the record submit handler).
+function recordSaveBusy() {
+  return saveRunning($("#saveBtn"));
+}
+function syncRecordEditorBusy() {
+  const busy = recordSaveBusy();
+  for (const id of ["modalClose", "duplicateBtn", "deleteBtn"]) {
+    const b = document.getElementById(id);
+    if (b) b.disabled = busy;
+  }
+}
+$("#modalClose").addEventListener("click", () => {
+  if (!recordSaveBusy()) closeModal();
+});
 $("#modal").addEventListener("click", (e) => {
-  if (e.target.id === "modal") closeModal();
+  if (e.target.id === "modal" && !recordSaveBusy()) closeModal();
 });
 
 function showColorPanel(items) {
@@ -4760,8 +4804,13 @@ $("#recordForm").addEventListener("submit", (e) => {
   const run = runSave($("#saveBtn"), submitRecordForm);
   // The banner ignores taps (drawn disabled) while this save runs: an Edit &
   // Confirm closed mid-save must not race a banner Confirm of the same row.
+  // The editor itself can't be closed or left meanwhile (syncRecordEditorBusy).
   syncBannerBusy();
-  run.finally(syncBannerBusy);
+  syncRecordEditorBusy();
+  run.finally(() => {
+    syncBannerBusy();
+    syncRecordEditorBusy();
+  });
 });
 // Bill-approved banners for a record that saved when a later step didn't
 // (spec 1.3): the editor closes (a second Save would add the record again),
@@ -4777,6 +4826,30 @@ async function submitRecordForm() {
   // closing the editor mid-save disarms the global (closeModal), and a saved
   // record must still get its link. Disarmed below once the record lands.
   const onSaved = window.__pendingOnSaved;
+  // The editor as it is now, before any await. From the first await on, the
+  // editor this save started from could be gone (closed, or another record
+  // opened); the lock (syncRecordEditorBusy) prevents that, this is the second
+  // line of defence. Everything below reads only these copies, and after an
+  // await it closes the editor or writes #modalError only while the same
+  // editor session is still open (live()); otherwise a message goes to the top
+  // banner (#appToast) and the newer editor is left alone.
+  const session = _recordSession;
+  const live = () => session === _recordSession && !$("#modal").classList.contains("hidden");
+  const fail = (text) => {
+    if (live()) $("#modalError").textContent = text;
+    else showAppToast(text);
+  };
+  const editId = editingId;
+  const recType = modalType;
+  const newCats = pendingNew; // set by the colour detour's first pass
+  const newColors = $$("#newColorList .nc-row .nc-swatch").map((b) => b.dataset.color);
+  const splitChecked = !!document.getElementById("splitToggle")?.checked;
+  const paidByChecked = !!document.getElementById("paidByToggle")?.checked;
+  const paidById = paidByPersonId;
+  const recurringOn = !!document.getElementById("recRecurringToggle")?.checked;
+  const ruleForm = recurringOn ? readRecRuleForm() : null;
+  const recWrap = document.getElementById("recRecurringDetails");
+  const isRecreate = !!recWrap && recWrap.dataset.recreateForRuleless === "1";
   const payload = {
     category: $("#fCategory").value.trim(),
     subcategory: $("#fSub").value.trim(),
@@ -4784,54 +4857,51 @@ async function submitRecordForm() {
     amount: parseFloat($("#fAmount").value),
     currency: $("#fCurrency").value,
     notes: $("#fNotes").value.trim(),
-    type: modalType,
+    type: recType,
   };
-  if (!payload.category) return ($("#modalError").textContent = "Category is required");
-  if (!payload.date) return ($("#modalError").textContent = "Date is required");
+  if (!payload.category) return fail("Category is required");
+  if (!payload.date) return fail("Date is required");
   // Money is cents-precision: rounded first, then checked (>= 0, at most
   // 999,999,999,999.99).
   const amountCheck = moneyCheckAmount(payload.amount);
-  if (amountCheck.error === "too-large") return ($("#modalError").textContent = AMOUNT_TOO_LARGE);
-  if (amountCheck.error) return ($("#modalError").textContent = "Enter a valid amount");
+  if (amountCheck.error === "too-large") return fail(AMOUNT_TOO_LARGE);
+  if (amountCheck.error) return fail("Enter a valid amount");
   payload.amount = amountCheck.amount;
-  if (!payload.currency) return ($("#modalError").textContent = "Choose a currency");
+  if (!payload.currency) return fail("Choose a currency");
 
   // Recurring sub-form bounds — novalidate means JS must enforce what native did.
-  if (document.getElementById("recRecurringToggle")?.checked) {
+  if (recurringOn) {
     const cadenceBtn = document.querySelector("#recCadence button.seg-on");
     const cadenceKind = (cadenceBtn && cadenceBtn.dataset.v) || "daily";
     if (cadenceKind === "monthly" || cadenceKind === "yearly") {
       const el = document.getElementById(cadenceKind === "monthly" ? "recDayOfMonth" : "recYearDay");
       const d = Number(el.value);
       if (!Number.isInteger(d) || d < 1 || d > 31)
-        return ($("#modalError").textContent = "Recurring day must be a whole number from 1 to 31");
+        return fail("Recurring day must be a whole number from 1 to 31");
     }
     const endBtn = document.querySelector("#recEnd button.seg-on");
     if (endBtn && endBtn.dataset.v === "count") {
       const n = Number(document.getElementById("recEndCount").value);
       if (!Number.isInteger(n) || n < 1)
-        return ($("#modalError").textContent = "Occurrences must be a whole number of at least 1");
+        return fail("Occurrences must be a whole number of at least 1");
     }
   }
 
   // ----- Split the bill (Add flow only) -----
-  const splitOn =
-    !editingId &&
-    modalType === "expense" &&
-    !!document.getElementById("splitToggle")?.checked;
+  const splitOn = !editId && recType === "expense" && splitChecked;
   let splitPlan = null;
   if (splitOn) {
     if (splitPeople.length === 0)
-      return ($("#modalError").textContent = "Add at least one person to split with");
+      return fail("Add at least one person to split with");
     // Validate the value that will actually be stored — a typed 0.004 rounds
     // to 0.00 and must not create a zero-amount debt.
     for (const r of splitPeople) {
       if (!(Math.round(Number(r.amount) * 100) > 0))
-        return ($("#modalError").textContent = "Every person's share must round to at least 0.01");
+        return fail("Every person's share must round to at least 0.01");
     }
     const mine = splitMyShare(); // blank = 0 (paying nothing yourself is fine)
     if (mine < 0)
-      return ($("#modalError").textContent = "Shares exceed the total amount");
+      return fail("Shares exceed the total amount");
     // Who paid: null = you. A participant payer only counts while they're in
     // the split, and only when debts.js has planSplitDebts (stale-cache guard).
     const payerId = typeof planSplitDebts === "function" &&
@@ -4850,14 +4920,13 @@ async function submitRecordForm() {
     const partCents = parts.reduce((s, p) => s + Math.round(p.amount * 100), 0);
     const diffCents = Math.round(payload.amount * 100) - Math.round(mine * 100) - partCents;
     if (diffCents !== 0)
-      return ($("#modalError").textContent =
-        "Shares must add up to the total (off by " + fmt(Math.abs(diffCents) / 100, payload.currency) + ")");
+      return fail("Shares must add up to the total (off by " + fmt(Math.abs(diffCents) / 100, payload.currency) + ")");
     // Someone else paid and you took no share: there is nothing of yours to
     // record (no expense, nothing owed) — unlike paying it all for others.
     // Checked after the sum, so a blank own share that leaves the shares short
     // gets the "off by" message instead.
     if (payerId && !(Math.round(mine * 100) > 0))
-      return ($("#modalError").textContent = "Your share is 0 — nothing to record");
+      return fail("Your share is 0 — nothing to record");
     const payerPart = payerId ? parts.find((p) => p.personId === payerId) : null;
     const breakdown =
       "Split bill — total " + fmt(payload.amount, payload.currency) + ": " +
@@ -4877,22 +4946,20 @@ async function submitRecordForm() {
     if (splitPlan.owe) {
       // Same foreign-currency pre-flight as "Paid by someone else".
       const preflightErr = await paidByPreflightError(splitPlan.owe.personId, payload);
-      if (preflightErr) return ($("#modalError").textContent = preflightErr);
+      if (preflightErr) return fail(preflightErr);
     }
   }
 
   // ----- Paid by someone else (Add flow only) -----
-  const paidByOn =
-    !editingId && modalType === "expense" &&
-    !!document.getElementById("paidByToggle")?.checked;
+  const paidByOn = !editId && recType === "expense" && paidByChecked;
   if (paidByOn) {
     if (!(payload.amount > 0))
-      return ($("#modalError").textContent = "Enter an amount greater than 0 to record who paid");
+      return fail("Enter an amount greater than 0 to record who paid");
     loadStore();
-    if (!(store.settings.people || []).some((p) => p.id === paidByPersonId))
-      return ($("#modalError").textContent = "Choose who paid for you");
-    const preflightErr = await paidByPreflightError(paidByPersonId, payload);
-    if (preflightErr) return ($("#modalError").textContent = preflightErr);
+    if (!(store.settings.people || []).some((p) => p.id === paidById))
+      return fail("Choose who paid for you");
+    const preflightErr = await paidByPreflightError(paidById, payload);
+    if (preflightErr) return fail(preflightErr);
   }
 
   // Split paid by me: one "lend" debt per participant (independent records —
@@ -4922,14 +4989,17 @@ async function submitRecordForm() {
     const lendDefault = store.settings.defaultCurrency || "THB";
     for (const d of newLends) {
       const tooSmall = moneyTooSmallError(d, lendDefault);
-      if (tooSmall) return ($("#modalError").textContent = tooSmall);
+      if (tooSmall) return fail(tooSmall);
     }
   }
 
   // step 1: detect new category/sub and ask for colours
-  if (!pendingNew) {
+  if (!newCats) {
     const news = detectNew(payload.type, payload.category, payload.subcategory);
     if (news.length) {
+      // The editor is gone: there is no panel to ask in, and nothing has been
+      // saved — stop quietly, as if it had been closed before Save.
+      if (!live()) return;
       pendingNew = news;
       showColorPanel(news);
       _colourDetourAt = Date.now(); // Save ignores taps for 600 ms from here
@@ -4938,30 +5008,27 @@ async function submitRecordForm() {
   }
   // step 2: persist new settings (if any) then save the record. Nothing has
   // landed until the record does (a new category alone is harmless): on a
-  // failure the editor stays open as typed with the message in #modalError,
-  // and Save works again.
+  // failure the editor stays open as typed with the message in #modalError
+  // (in the top banner if this editor is gone), and Save works again.
   let savedRecord = null;
   try {
-    if (pendingNew) {
-      const colors = $$("#newColorList .nc-row .nc-swatch").map(
-        (b) => b.dataset.color
-      );
+    if (newCats) {
       // A refused save must not leave the new category in memory (a second
       // Save would add its sub twice): back to the copy from before.
       const settingsBefore = JSON.parse(JSON.stringify(settings));
-      applyNewToSettings(pendingNew, colors);
+      applyNewToSettings(newCats, newColors);
       try {
         settings = await api("/settings", "PUT", settings);
       } catch (err) {
         settings = settingsBefore;
         throw err;
       }
-      pendingNew = null;
+      if (live()) pendingNew = null;
     }
-    if (editingId) savedRecord = await api("/records/" + editingId, "PUT", payload);
+    if (editId) savedRecord = await api("/records/" + editId, "PUT", payload);
     else savedRecord = await api("/records", "POST", payload);
   } catch (err) {
-    if (!showSaveError(err, $("#modalError"))) $("#modalError").textContent = err.message;
+    if (!showSaveError(err, live() ? $("#modalError") : null)) fail(err.message);
     return;
   }
   if (window.__pendingOnSaved === onSaved) window.__pendingOnSaved = null;
@@ -5007,7 +5074,7 @@ async function submitRecordForm() {
       const autoTag = "Paid for " + myName + " — " + payload.category + " " +
         fmt(payload.amount, payload.currency);
       const entered = {
-        personId: paidByPersonId,
+        personId: paidById,
         date: payload.date,
         amount: payload.amount,
         currency: payload.currency,
@@ -5022,22 +5089,18 @@ async function submitRecordForm() {
     //   (a) the record has no ruleId yet, OR
     //   (b) this save is an explicit recreate from a deleted-rule orphan
     //       (the State C button sets data-recreate-for-ruleless on the toggle wrap).
-    const togglWrap = document.getElementById("recRecurringDetails");
-    const isRecreate = togglWrap && togglWrap.dataset.recreateForRuleless === "1";
-    if (
-      document.getElementById("recRecurringToggle")?.checked &&
-      savedRecord &&
-      (!savedRecord.ruleId || isRecreate)
-    ) {
-      await createRuleFromAddRecord(savedRecord, isRecreate);
+    //   (Toggle, recreate flag and sub-form: the snapshot taken at the top.)
+    if (recurringOn && savedRecord && (!savedRecord.ruleId || isRecreate)) {
+      await createRuleFromAddRecord(savedRecord, isRecreate, ruleForm);
     }
   });
   // Pending-confirmation callback (Edit & Confirm from the dashboard banner):
   // stamps the rule's id on the saved record and advances the rule. Skipped
   // (already disarmed) when an earlier step failed.
   if (onSaved && savedRecord) await step("link", () => onSaved(savedRecord));
-  const flashKind = editingId ? "edit" : "new"; // closeModal clears editingId
-  closeModal();
+  const flashKind = editId ? "edit" : "new";
+  // Only this save's own editor: a newer one is left open.
+  if (live()) closeModal();
   // The record landed, so it animates even when a later step failed.
   if (savedRecord) setFlash([savedRecord.id], flashKind, "records");
   await loadRecords();
@@ -5051,7 +5114,7 @@ async function submitRecordForm() {
   }
 }
 $("#deleteBtn").addEventListener("click", async () => {
-  if (!editingId || !confirm("Delete this record?")) return;
+  if (!editingId || recordSaveBusy() || !confirm("Delete this record?")) return;
   try {
     await api("/records/" + editingId, "DELETE");
     closeModal();
@@ -5070,7 +5133,7 @@ $("#deleteBtn").addEventListener("click", async () => {
 // the modal's slideUp animation replays — the copy visibly pops in instead
 // of silently swapping content in an already-open-looking modal.
 $("#duplicateBtn").addEventListener("click", () => {
-  if (!editingId) return;
+  if (!editingId || recordSaveBusy()) return;
   const prefill = {
     type: modalType,
     category: $("#fCategory").value.trim(),
@@ -7428,13 +7491,13 @@ function renderRecurringSection() {
 
 // A quick double tap on pause / resume must not pause-then-resume (resuming
 // skips the occurrences that fell due while paused): a second toggle of the
-// SAME rule within 600 ms of the last one that ran is ignored.
+// SAME rule within 600 ms of the last one that saved is ignored. A toggle
+// whose write failed (storage full) doesn't count: a retry runs at once.
 const PAUSE_REPEAT_MS = 600;
-const _pauseToggledAt = new Map(); // ruleId → Date.now() of its last toggle
+const _pauseToggledAt = new Map(); // ruleId → Date.now() of its last saved toggle
 function togglePauseRule(ruleId) {
   const now = Date.now();
   if (now - (_pauseToggledAt.get(ruleId) || 0) < PAUSE_REPEAT_MS) return;
-  _pauseToggledAt.set(ruleId, now);
   loadStore();
   const rule = store.settings.recurring.find((r) => r.id === ruleId);
   if (!rule) return;
@@ -7444,7 +7507,8 @@ function togglePauseRule(ruleId) {
     rule.paused = true;
     rule.updatedAt = new Date().toISOString();
   }
-  commitOrShow(); // storage full: banner, rule unchanged — redrawn either way
+  // Storage full: banner, rule unchanged — redrawn either way.
+  if (commitOrShow()) _pauseToggledAt.set(ruleId, now);
   renderRecurringSection();
 }
 
@@ -8121,6 +8185,7 @@ function setRecRecurringSection(record) {
     }
     const editBtn = document.getElementById("recRecurringEditLink");
     if (editBtn) editBtn.onclick = () => {
+      if (recordSaveBusy()) return; // the editor stays open while it saves
       closeModal();
       showView("settings");
       setTimeout(() => {
@@ -8177,7 +8242,9 @@ function setRecRecurringSection(record) {
 // but we keep the call site clean).
 function escapeHtmlText(s) { return String(s == null ? "" : s); }
 
-async function createRuleFromAddRecord(savedRecord, isRecreate) {
+// The record editor's "Make this recurring" sub-form as typed. The record
+// submit reads it before its first await (the editor may be gone later).
+function readRecRuleForm() {
   const cadenceBtn = document.querySelector("#recCadence button.seg-on");
   const cadenceKind = (cadenceBtn && cadenceBtn.dataset.v) || "daily";
   const cadence = { kind: cadenceKind };
@@ -8189,6 +8256,15 @@ async function createRuleFromAddRecord(savedRecord, isRecreate) {
   }
   const endBtn = document.querySelector("#recEnd button.seg-on");
   const endKind = (endBtn && endBtn.dataset.v) || "none";
+  return {
+    cadence,
+    endDate: endKind === "date" ? (document.getElementById("recEndDate").value || undefined) : undefined,
+    maxOccurrences: endKind === "count" ? (Number(document.getElementById("recEndCount").value) || undefined) : undefined,
+    autoConfirm: document.getElementById("recAutoConfirm").checked,
+  };
+}
+async function createRuleFromAddRecord(savedRecord, isRecreate, form = readRecRuleForm()) {
+  const { cadence } = form;
   const rule = {
     id: "rule_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
     type: savedRecord.type,
@@ -8200,10 +8276,10 @@ async function createRuleFromAddRecord(savedRecord, isRecreate) {
     cadence,
     startDate: savedRecord.date,
     lastGeneratedDate: savedRecord.date, // record was just created — next tick after this date
-    endDate: endKind === "date" ? (document.getElementById("recEndDate").value || undefined) : undefined,
-    maxOccurrences: endKind === "count" ? (Number(document.getElementById("recEndCount").value) || undefined) : undefined,
+    endDate: form.endDate,
+    maxOccurrences: form.maxOccurrences,
     occurrenceCount: 1, // count the record we just produced
-    autoConfirm: document.getElementById("recAutoConfirm").checked,
+    autoConfirm: form.autoConfirm,
     paused: false,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),

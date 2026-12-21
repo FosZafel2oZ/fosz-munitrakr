@@ -273,6 +273,38 @@ test("draftStillValid: rule edited meanwhile (amount, category rename) -> false"
   assert.equal(R.draftStillValid({ ...r, category: "Y" }, snap), false);
 });
 
+test("draftDropReason: null when the draft may be committed", () => {
+  const r = ruleDaily("2026-05-01", { lastGeneratedDate: "2026-05-10", occurrenceCount: 10 });
+  const snap = R.ruleSnapshot(r);
+  assert.equal(R.draftDropReason(JSON.parse(JSON.stringify(r)), snap), null);
+});
+
+test("draftDropReason: gone / paused (no fresh run needed)", () => {
+  const r = ruleDaily("2026-05-01");
+  const snap = R.ruleSnapshot(r);
+  assert.equal(R.draftDropReason(undefined, snap), "gone");
+  assert.equal(R.draftDropReason(null, snap), "gone");
+  assert.equal(R.draftDropReason({ ...r, paused: true }, snap), "paused");
+  // Paused AND edited: still "paused" — a paused rule makes no records.
+  assert.equal(R.draftDropReason({ ...r, paused: true, category: "Y" }, snap), "paused");
+});
+
+test("draftDropReason: changed for an edit, a rename or a moved bookmark", () => {
+  const r = ruleDaily("2026-05-01", { lastGeneratedDate: "2026-05-10", occurrenceCount: 10 });
+  const snap = R.ruleSnapshot(r);
+  assert.equal(R.draftDropReason({ ...r, category: "Renamed" }, snap), "changed");
+  assert.equal(R.draftDropReason({ ...r, amount: 99 }, snap), "changed");
+  assert.equal(R.draftDropReason({ ...r, lastGeneratedDate: "2026-05-12" }, snap), "changed");
+});
+
+test("draftStillValid agrees with draftDropReason === null", () => {
+  const r = ruleDaily("2026-05-01");
+  const snap = R.ruleSnapshot(r);
+  for (const fresh of [r, null, { ...r, paused: true }, { ...r, amount: 5 }]) {
+    assert.equal(R.draftStillValid(fresh, snap), R.draftDropReason(fresh, snap) === null);
+  }
+});
+
 test("pendingIndex: finds by rule id AND due date; -1 when gone", () => {
   const q = [
     { ruleId: "a", dueDate: "2026-05-01" },

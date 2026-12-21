@@ -839,6 +839,15 @@ body.modal-open{overflow:hidden}
 #debtForm .modal-actions .btn-primary:disabled{
   filter:saturate(.45) brightness(.8);box-shadow:none;cursor:default;transform:none;
 }
+/* While the record save runs the editor can't be closed or left
+   (syncRecordEditorBusy in app.js): its ✕, Delete and Duplicate are
+   disabled: the action buttons dimmed like Save (opaque, see above), the ✕
+   (header, nothing scrolls behind it) faded. */
+#recordForm .modal-actions .btn-danger:disabled,
+#recordForm .modal-actions .btn-secondary:disabled{
+  filter:saturate(.45) brightness(.8);box-shadow:none;cursor:default;
+}
+#modalClose:disabled{opacity:.4;cursor:default;background:none}
 /* Duplicate — the record modal's secondary action, in the outlined style
    this modal's split buttons already use, so each theme's accent carries
    it. Scoped to #recordForm: other modal action rows (e.g. the floodgate's

@@ -7,6 +7,16 @@ Everything we've parked, in one place. Each new item gets a short design (and a 
 - [ ] Optional: rotate the Google client secret. It was visible in a setup screenshot.
 - [ ] Optional: a Cloudflare rate-limit rule against KV write abuse on the public callback.
 
+## Small things for later
+- [ ] Exchange-rate lookups can take up to 16 s when both the main and the backup rate servers stall.
+- [ ] A new category with a split converts the lend amounts twice on a slow network.
+- [ ] Keyboard users can't Tab to the red banner's ✕ while a sheet is open (it still hides itself after 6 s).
+- [ ] The slide-in animation briefly clips the card shadow in Aero and Yoimiya, and shows an empty day label for a moment.
+- [ ] Confirm all scrolls only to the first new row.
+- [ ] The Theme block grows a little when a message appears.
+- [ ] Escape closes a sheet even when a dropdown menu is open inside it.
+- [ ] A refused Google connect can take up to about 20 s to answer.
+
 ## Done in v102
 - [x] **Data safety:** double-tap Save guard on every editor; swapped sub-category names no longer merge; a failed save (phone storage full) now tells you; the boot race in `processRecurring` is fixed.
 - [x] **Animation** when a record is added or edited (slide in + glow).

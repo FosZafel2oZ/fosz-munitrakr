@@ -159,7 +159,16 @@
   // all since the draft was built. Otherwise the draft is dropped; the next
   // run regenerates whatever is still due from the rule as it is now.
   function draftStillValid(freshRule, snapshot) {
-    return !!freshRule && !freshRule.paused && ruleSnapshot(freshRule) === snapshot;
+    return draftDropReason(freshRule, snapshot) === null;
+  }
+  // Why such a draft is dropped: null (it isn't), "gone" (rule deleted),
+  // "paused", or "changed" (edited, renamed, or its bookmark moved). Only
+  // "changed" can leave records still due from the rule as it is now, so
+  // processRecurring queues one fresh run for that case.
+  function draftDropReason(freshRule, snapshot) {
+    if (!freshRule) return "gone";
+    if (freshRule.paused) return "paused";
+    return ruleSnapshot(freshRule) === snapshot ? null : "changed";
   }
   // Position of the banner entry for (ruleId, dueDate) in the queue, -1 when
   // it has left the queue (confirmed, skipped, or a re-run no longer finds it
@@ -213,7 +222,7 @@
     addDays, addMonths, addYears, cmpYMD,
     computeOccurrences, applyEndChecks, buildRecordFromRule,
     unpauseRule,
-    ruleSnapshot, draftStillValid, pendingIndex, pendingStillDue,
+    ruleSnapshot, draftStillValid, draftDropReason, pendingIndex, pendingStillDue,
     advanceRule, recordMatchesRule,
   };
 });
