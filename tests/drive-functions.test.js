@@ -86,6 +86,7 @@ function fakeFetch(reply) {
       method: init.method || "GET",
       headers: init.headers || {},
       body: typeof init.body === "string" ? init.body : "",
+      signal: init.signal || null,
     };
     call.form = new URLSearchParams(call.body);
     calls.push(call);
@@ -623,6 +624,40 @@ stest("claim: denied when drive.file was not granted (or refresh token missing)"
   fakeFetch(() => ({ body: { access_token: "a", expires_in: 3600, scope: "https://www.googleapis.com/auth/drive.file" } }));
   const res2 = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env: env2 });
   assert.deepEqual(await res2.json(), { status: "denied", reason: "Google sign-in failed — try again" });
+});
+
+stest("claim: no drive scope → the tokens are revoked (best effort) before answering denied", async (m) => {
+  const env = fakeEnv();
+  await parkCode(env, { code: "c" });
+  const calls = fakeFetch((c) => c.url.includes("/revoke")
+    ? { status: 200, body: {} }
+    : { body: { access_token: "a", refresh_token: "1//rt", expires_in: 3600, scope: "email" } });
+  const res = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env });
+  assert.deepEqual(await res.json(), { status: "denied", reason: "Google didn't give MuniTrakr access to Drive. Tap Connect and allow access." });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, "https://oauth2.googleapis.com/revoke");
+  assert.equal(calls[1].form.get("token"), "1//rt");
+
+  // A failing revoke (network error) changes nothing for the caller.
+  const env2 = fakeEnv();
+  await parkCode(env2, { code: "c" });
+  fakeFetch((c) => { if (c.url.includes("/revoke")) throw new TypeError("down"); return { body: { access_token: "a", refresh_token: "r", scope: "email" } }; });
+  const res2 = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env: env2 });
+  assert.deepEqual(await res2.json(), { status: "denied", reason: "Google didn't give MuniTrakr access to Drive. Tap Connect and allow access." });
+});
+
+stest("postForm: every Google call carries a 10 s abort signal", async (m) => {
+  const env = fakeEnv();
+  await parkCode(env, { code: "c" });
+  const calls = fakeFetch(() => ({ body: { access_token: "a", refresh_token: "r", scope: "https://www.googleapis.com/auth/drive.file", id_token: idToken({ email: "x@y.z" }) } }));
+  await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env });
+  assert.ok(calls[0].signal && typeof calls[0].signal.aborted === "boolean");
+  // A timeout rejects like a network failure → generic denied.
+  const env2 = fakeEnv();
+  await parkCode(env2, { code: "c" });
+  fakeFetch(() => { const e = new Error("timed out"); e.name = "TimeoutError"; throw e; });
+  const res = await m.claim.onRequestPost({ request: post("/api/drive/claim", { connectId: STATE, verifier: VERIFIER }), env: env2 });
+  assert.deepEqual(await res.json(), { status: "denied", reason: "Google sign-in failed — try again" });
 });
 
 stest("claim: Google token error / network failure → generic denied, Google text not echoed", async (m) => {

@@ -313,7 +313,6 @@ test("reconcileRenames: swaps in one type leave the other type untouched", () =>
   assert.deepEqual(records.map((r) => r.category), ["A", "B"]);
 });
 
-
 /* ============================================================ */
 /* makeRateService — getRate + caching                          */
 /* ============================================================ */
@@ -519,7 +518,6 @@ test("getRate: failed fetch does NOT poison cache", async () => {
   assert.equal(second, 0.027);
 });
 
-
 /* ============================================================ */
 /* attachConversion                                              */
 /* ============================================================ */
@@ -676,7 +674,6 @@ test("attachConversion: missing date falls back to 'today' from injected clock",
   assert.equal(r.rateDate, "2026-05-21");
 });
 
-
 /* ============================================================ */
 /* FX timeout (withTimeout + makeRateService timeoutMs)          */
 /* ============================================================ */
@@ -804,7 +801,6 @@ test("withTimeout: prefers AbortSignal.timeout(ms) when the browser has it", asy
   assert.equal(got, sig);
 });
 
-
 /* ============================================================ */
 /* amountInDefault                                               */
 /* ============================================================ */
@@ -834,7 +830,6 @@ test("amountInDefault: null/non-object item -> null", () => {
   assert.equal(H.amountInDefault("x", "USD"), null);
 });
 
-
 /* ============================================================ */
 /* countNotCounted                                               */
 /* ============================================================ */
@@ -856,7 +851,6 @@ test("countNotCounted: non-array -> 0", () => {
   assert.equal(H.countNotCounted(undefined, "USD"), 0);
 });
 
-
 /* ============================================================ */
 /* applyMarkup                                                   */
 /* ============================================================ */
@@ -868,7 +862,6 @@ test("applyMarkup: pct <= 0 returns base unchanged", () => {
 test("applyMarkup: pct > 0 applies markup and strips binary-float noise", () => {
   assert.equal(H.applyMarkup(0.027, 2.5), 0.027675);
 });
-
 
 /* ============================================================ */
 /* clearConversionFields                                         */
@@ -897,7 +890,6 @@ test("clearConversionFields: no-op (no throw) when fields are already absent", (
   H.clearConversionFields(item);
   assert.equal(item.amount, 1);
 });
-
 
 /* ============================================================ */
 /* planReconversion                                              */
@@ -1182,7 +1174,6 @@ test("mapLimit: input-order results, concurrency honoured, empty list ok", async
   assert.deepEqual(await H.mapLimit([], 6, async () => 1), []);
 });
 
-
 /* ============================================================ */
 /* currencyChoices                                               */
 /* ============================================================ */
@@ -1205,7 +1196,6 @@ test("currencyChoices: a non-array list is treated as empty", () => {
   assert.deepEqual(H.currencyChoices(null, "JPY"), ["JPY"]);
   assert.deepEqual(H.currencyChoices(undefined, ""), []);
 });
-
 
 /* ============================================================ */
 /* homeIconHref                                                  */
@@ -1238,7 +1228,6 @@ test("homeIconHref: null/undefined settings -> wallet", () => {
   assert.equal(H.homeIconHref(undefined), "./icon-wallet.png");
 });
 
-
 /* ============================================================ */
 /* iconHref                                                      */
 /* ============================================================ */
@@ -1263,7 +1252,6 @@ test("iconHref: unrecognized choice -> walletSrc", () => {
   assert.equal(H.iconHref("bogus", "data:image/png;base64,AAAA", "./icon-wallet.png"), "./icon-wallet.png");
 });
 
-
 /* ============================================================ */
 /* effectiveIconChoice                                           */
 /* ============================================================ */
@@ -1284,7 +1272,6 @@ test("effectiveIconChoice: wallet stays wallet", () => {
 test("effectiveIconChoice: unrecognized choice falls back to wallet", () => {
   assert.equal(H.effectiveIconChoice("bogus", "data:image/png;base64,AAAA"), "wallet");
 });
-
 
 /* ============================================================ */
 /* headerIconHref                                                */
@@ -1335,7 +1322,6 @@ test("headerIconHref: null settings -> wallet PNG for the given mode", () => {
   assert.equal(H.headerIconHref(null, "finance"), "./icon-wallet.png");
   assert.equal(H.headerIconHref(null, "debt"), "./icon-wallet-red.png");
 });
-
 
 /* ============================================================ */
 /* iconChoiceFromPicture                                         */

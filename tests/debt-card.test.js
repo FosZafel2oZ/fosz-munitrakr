@@ -1,5 +1,6 @@
 const { test, assert } = require("./_lib");
 const C = require("../public/debt-card");
+C.setNumLocale("en-US"); // fmtNum otherwise follows the machine locale
 
 function model(o) {
   return C.debtCardModel(Object.assign({
@@ -635,4 +636,19 @@ test("wrapTerms: a single term wider than the column is still clipped", () => {
   assert.ok(lines[0].endsWith("…"));
   assert.ok(lines[0].length * 12 <= 120);
   assert.equal(lines[1], "+ 5");
+});
+
+test("clipText / wrapText never cut inside a surrogate pair (emoji)", () => {
+  const isLoneSurrogate = (s) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+  // fakeCtx: 12px per UTF-16 unit, so many cut points land between pair halves.
+  for (let w = 24; w <= 200; w += 12) {
+    const clipped = C.clipText(fakeCtx, "ab😀😀😀😀cd😀😀ef", w);
+    assert.ok(!isLoneSurrogate(clipped), "clip at " + w);
+    for (const text of ["😀😀😀😀😀😀😀😀", "ab😀cd😀 ef😀gh", "😀 😀😀 😀😀😀"]) {
+      for (const ln of C.wrapText(fakeCtx, text, w, 6)) assert.ok(!isLoneSurrogate(ln), "wrap " + JSON.stringify(ln) + " at " + w);
+    }
+  }
+  // A column narrower than one emoji still advances (no endless loop).
+  assert.ok(C.wrapText(fakeCtx, "😀😀😀", 12, 5).length >= 1);
+  assert.equal(C.clipText(fakeCtx, "😀😀😀😀", 36), "😀…");
 });

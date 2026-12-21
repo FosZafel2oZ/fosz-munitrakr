@@ -25,10 +25,13 @@
 
   // Money: whole amounts stay clean ("450"), fractional ones always show both
   // cents ("4,162.37", "11,111,111.10" — never a lone "….1").
+  // The locale is the phone's (undefined) unless a test pins one.
+  let numLocale;
+  function setNumLocale(loc) { numLocale = loc; }
   function fmtNum(v) {
     const n = Number(v);
     const whole = Number.isInteger(n);
-    return n.toLocaleString(undefined, {
+    return n.toLocaleString(numLocale, {
       minimumFractionDigits: whole ? 0 : 2,
       maximumFractionDigits: whole ? 0 : 2,
     });
@@ -374,6 +377,12 @@
     ctx.restore();
   }
 
+  // True when a cut at index `cut` would split a surrogate pair (an emoji).
+  function splitsPair(str, cut) {
+    const c = str.charCodeAt(cut - 1);
+    return cut > 0 && cut < str.length && c >= 0xD800 && c <= 0xDBFF;
+  }
+
   // Truncates with an ellipsis so the rendered width fits maxW.
   // ctx.font must already be set.
   function clipText(ctx, str, maxW) {
@@ -385,6 +394,7 @@
       if (ctx.measureText(str.slice(0, mid) + ell).width <= maxW) lo = mid;
       else hi = mid - 1;
     }
+    if (splitsPair(str, lo)) lo--;
     return str.slice(0, lo) + ell;
   }
 
@@ -406,6 +416,7 @@
       let cut = lo;
       const sp = rest.lastIndexOf(" ", cut);
       if (sp > 0) cut = sp;
+      else if (splitsPair(rest, cut)) cut = cut > 1 ? cut - 1 : cut + 1; // never strand half an emoji; always advance
       lines.push(rest.slice(0, cut).trim());
       rest = rest.slice(cut).replace(/^\s+/, "");
     }
@@ -732,8 +743,8 @@
     // iOS caps canvas area at 16M px; a long statement backs off DPR to stay
     // under it instead of clipping or refusing to render.
     const dpr = Math.max(1, Math.min(DPR, Math.sqrt(16e6 / (WIDTH * HEIGHT))));
-    canvas.width = Math.round(WIDTH * dpr);
-    canvas.height = Math.round(HEIGHT * dpr);
+    canvas.width = Math.floor(WIDTH * dpr);
+    canvas.height = Math.floor(HEIGHT * dpr);
     const ctx = canvas.getContext("2d");
     ctx.scale(dpr, dpr);
 
@@ -910,5 +921,5 @@
     return await new Promise((resolve) => canvas.toBlob((b) => resolve(b), "image/png"));
   }
 
-  return { debtCardModel, statementModel, renderDebtCard, renderStatementCard, wrapTerms };
+  return { debtCardModel, statementModel, renderDebtCard, renderStatementCard, wrapTerms, wrapText, clipText, setNumLocale };
 });

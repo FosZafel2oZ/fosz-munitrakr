@@ -4,7 +4,7 @@
    A missing entry answers "waiting": KV cannot tell "not yet" from
    "expired", so the app turns an old pending connect into "timed out". */
 import {
-  GOOGLE_TOKEN_URL, REASON_FAILED, REASON_NO_DRIVE, isConfigured,
+  GOOGLE_TOKEN_URL, GOOGLE_REVOKE_URL, REASON_FAILED, REASON_NO_DRIVE, isConfigured,
   validState, validVerifier, readJsonBody, badRequest, json, postForm,
   emailFromIdToken, emailFromDrive, hasDriveScope, reasonForError,
 } from "../../../lib/drive-server.js";
@@ -53,6 +53,8 @@ export async function onRequestPost({ request, env }) {
     return json({ status: "denied", reason: REASON_FAILED });
   }
   if (!hasDriveScope(d.scope)) {
+    // Google issued tokens we will not use: revoke them (best effort, never changes the answer).
+    try { await postForm(GOOGLE_REVOKE_URL, { token: d.refresh_token }); } catch (e) { /* ignore */ }
     return json({ status: "denied", reason: REASON_NO_DRIVE });
   }
   // No id_token (drive.file only): ask Drive. Never fails the claim.

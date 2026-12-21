@@ -9490,10 +9490,12 @@ document.getElementById("dbtMsAll")?.addEventListener("click", () => {
   rerenderActiveDebtView();
 });
 document.getElementById("dbtMsDelete")?.addEventListener("click", () => {
-  if (!debtSelected.size) return;
-  if (!confirm("Delete " + debtSelected.size + " debt record(s)? This can't be undone.")) return;
+  // Only what's actually listed and selected (like Share), not stale ids.
+  const delIds = new Set(debtSelectRows().filter((r) => debtSelected.has(r.id)).map((r) => r.id));
+  if (!delIds.size) return;
+  if (!confirm("Delete " + delIds.size + " debt record(s)? This can't be undone.")) return;
   loadStore();
-  store.debts = (store.debts || []).filter((d) => !debtSelected.has(d.id));
+  store.debts = (store.debts || []).filter((d) => !delIds.has(d.id));
   // Storage full: nothing deleted — the top banner, the selection stays.
   if (!commitOrShow()) return;
   debtSelected.clear();

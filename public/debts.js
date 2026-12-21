@@ -512,10 +512,10 @@
       if (pos !== -1) selectedPositions.push(pos);
     }
 
-    const restrictedSelection = () => {
+    function restrictedSelection() {
       const posSet = new Set(selectedPositions);
       return ids.filter((_, i) => posSet.has(i));
-    };
+    }
 
     const tappedPos = ids.indexOf(tappedId);
     if (tappedPos === -1) return restrictedSelection();
