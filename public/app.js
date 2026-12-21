@@ -23,6 +23,7 @@ let chart = null;
 let editingId = null;
 let modalType = "expense";
 let pendingNew = null; // [{kind, type, category, name}] awaiting colour pick
+let _colourDetourAt = 0; // when the colour detour last opened its panel (0 = none)
 let selected = new Set();
 let settingsDraft = null;
 let catTypeTab = "expense";
@@ -797,6 +798,50 @@ function showSaveError(err, editorErrorEl) {
   }
   return true;
 }
+// commitStore() for a caller that shows the failure itself: true when the
+// write landed; on storage full it shows the message (in editorErrorEl when
+// given, else the top banner) and returns false — each caller then decides
+// whether to stop or carry on. Any other error is rethrown.
+function commitOrShow(editorErrorEl) {
+  try {
+    commitStore();
+    return true;
+  } catch (err) {
+    if (showSaveError(err, editorErrorEl)) return false;
+    throw err;
+  }
+}
+
+/* ---- Double-tap guard ----
+   runSave(button, fn, lock) runs one async save at a time: while the save
+   started from `lock` (default: the button itself) is running, another call
+   returns at once without running fn. Otherwise the button is disabled and
+   its label reads "Saving…" (the record editor's label is #saveBtnLabel, the
+   others are the button's own text) until fn settles; then the button is
+   enabled again and the label put back — unless fn changed the label itself
+   (the colour detour sets "Confirm & Save"), which is kept. fn's errors are
+   passed on. The banner's Confirm buttons share one lock (#confirmBanner). */
+const _savesRunning = new Set();
+function saveRunning(lock) {
+  return _savesRunning.has(lock);
+}
+async function runSave(button, fn, lock) {
+  const key = lock || button;
+  if (_savesRunning.has(key)) return;
+  _savesRunning.add(key);
+  const labelEl = button && (button.id === "saveBtn" && document.getElementById("saveBtnLabel") || button);
+  const label = labelEl ? labelEl.textContent : "";
+  if (button) button.disabled = true;
+  if (labelEl) labelEl.textContent = "Saving…";
+  try {
+    return await fn();
+  } finally {
+    _savesRunning.delete(key);
+    if (button) button.disabled = false;
+    if (labelEl && labelEl.textContent === "Saving…") labelEl.textContent = label;
+  }
+}
+
 // The top banner (index.html #appToast): fixed just under the top bar, above
 // every sheet; ✕ closes it, and it hides itself 6 s after the last message.
 let _appToastTimer = 0;
@@ -1181,12 +1226,8 @@ async function processRecurring() {
   }
   // Storage full: nothing is lost — the store reloads, so the rules keep
   // their old bookmarks and the next launch generates the same records again.
-  // One banner for the whole run (not one per record).
-  try {
-    commitStore();
-  } catch (err) {
-    if (!showSaveError(err)) throw err;
-  }
+  // One banner for the whole run (not one per record). Carries on either way.
+  commitOrShow();
 }
 
 async function loadRecords() {
@@ -3626,6 +3667,7 @@ function openModal(record, prefill) {
   editingId = record ? record.id : null;
   modalType = src ? src.type : activeType;
   pendingNew = null;
+  _colourDetourAt = 0;
   $("#newColorPanel").classList.add("hidden");
   $("#saveBtnLabel").textContent = "Save";
   $("#modalTitle").textContent = record ? "Edit Record" : "Add New Record";
@@ -3678,6 +3720,7 @@ function closeModal() {
   $("#modal").classList.add("hidden");
   editingId = null;
   pendingNew = null;
+  _colourDetourAt = 0;
   // An abandoned banner-edit must not leave the callback armed — otherwise
   // the NEXT unrelated save would wrongly advance the rule and stamp its
   // ruleId. Harmless here when the submit path already consumed it.
@@ -4146,12 +4189,7 @@ function buildSplitPersonMenu() {
     loadStore();
     const newId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
     store.settings.people.push({ id: newId, name, color, icon: "person" });
-    try {
-      commitStore();
-    } catch (err) {
-      if (showSaveError(err)) return; // storage full: banner, form stays as typed
-      throw err;
-    }
+    if (!commitOrShow()) return; // storage full: banner, form stays as typed
     document.getElementById("splitNewPersonName").value = "";
     form.classList.add("hidden");
     splitPeople.push({ personId: newId, amount: null });
@@ -4202,12 +4240,7 @@ function buildSplitPersonMenu() {
     loadStore();
     const newId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
     store.settings.people.push({ id: newId, name, color, icon: "person" });
-    try {
-      commitStore();
-    } catch (err) {
-      if (showSaveError(err)) return; // storage full: banner, form stays as typed
-      throw err;
-    }
+    if (!commitOrShow()) return; // storage full: banner, form stays as typed
     document.getElementById("paidByNewPersonName").value = "";
     form.classList.add("hidden");
     paidByPersonId = newId;
@@ -4301,9 +4334,31 @@ async function savePaidByDebts(entered) {
   commitStore();
 }
 
-$("#recordForm").addEventListener("submit", async (e) => {
+// The record submit (Save, Enter in a field, and "Confirm & Save" after the
+// colour detour) runs through runSave: a second tap while a save runs is
+// ignored and the button reads "Saving…". After the detour opens the colour
+// panel, Save also ignores taps for 600 ms, so a quick double tap can't save
+// with the default colours; the next tap on "Confirm & Save" continues.
+const COLOUR_DETOUR_HOLD_MS = 600;
+$("#recordForm").addEventListener("submit", (e) => {
   e.preventDefault();
+  if (Date.now() - _colourDetourAt < COLOUR_DETOUR_HOLD_MS) return;
+  runSave($("#saveBtn"), submitRecordForm);
+});
+// Bill-approved banners for a record that saved when a later step didn't
+// (spec 1.3): the editor closes (a second Save would add the record again),
+// and the banner names the first step that failed.
+const RECORD_STEP_FAILED = {
+  debts: "Saved the record, but couldn't save the debts. Your phone's storage may be full.",
+  rule: "Saved the record, but couldn't make it recurring. Your phone's storage may be full.",
+  link: "Saved the record, but couldn't link it to its recurring rule. Your phone's storage may be full.",
+};
+async function submitRecordForm() {
   $("#modalError").textContent = "";
+  // Edit & Confirm from the dashboard banner: taken now, before any await —
+  // closing the editor mid-save disarms the global (closeModal), and a saved
+  // record must still get its link. Disarmed below once the record lands.
+  const onSaved = window.__pendingOnSaved;
   const payload = {
     category: $("#fCategory").value.trim(),
     subcategory: $("#fSub").value.trim(),
@@ -4425,10 +4480,36 @@ $("#recordForm").addEventListener("submit", async (e) => {
     if (news.length) {
       pendingNew = news;
       showColorPanel(news);
+      _colourDetourAt = Date.now(); // Save ignores taps for 600 ms from here
       return;
     }
   }
-  // step 2: persist new settings (if any) then save record
+  // Split paid by me: one "lend" debt per participant (independent records —
+  // no links). Every lend is converted BEFORE anything is saved, so a check
+  // on the converted amounts can still stop the save with nothing written.
+  // A failed conversion still saves the lend as rate-unavailable.
+  let newLends = null;
+  if (splitPlan && splitPlan.lends) {
+    newLends = [];
+    for (const part of splitPlan.lends) {
+      const d = {
+        type: "lend",
+        personId: part.personId,
+        date: payload.date,
+        amount: part.amount,
+        currency: payload.currency,
+        // Same notes as the expense: user's notes first, then the breakdown.
+        notes: payload.notes,
+      };
+      try { await attachConversion(d); } catch (_e) { d.rateUnavailable = true; }
+      newLends.push(d);
+    }
+  }
+  // step 2: persist new settings (if any) then save the record. Nothing has
+  // landed until the record does (a new category alone is harmless): on a
+  // failure the editor stays open as typed with the message in #modalError,
+  // and Save works again.
+  let savedRecord = null;
   try {
     if (pendingNew) {
       const colors = $$("#newColorList .nc-row .nc-swatch").map(
@@ -4446,9 +4527,24 @@ $("#recordForm").addEventListener("submit", async (e) => {
       }
       pendingNew = null;
     }
-    let savedRecord = null;
     if (editingId) savedRecord = await api("/records/" + editingId, "PUT", payload);
     else savedRecord = await api("/records", "POST", payload);
+  } catch (err) {
+    if (!showSaveError(err, $("#modalError"))) $("#modalError").textContent = err.message;
+    return;
+  }
+  if (window.__pendingOnSaved === onSaved) window.__pendingOnSaved = null;
+
+  // step 3: the record landed. From here the editor always closes — left
+  // open, a second Save would add the record again — and nothing is rolled
+  // back. The remaining steps run in order (debts, rule, banner link) and
+  // stop at the first failure; the top banner names that step.
+  let failed = null; // { step, err } of the first step that threw
+  const step = async (name, fn) => {
+    if (failed) return; // an earlier step failed: skip the rest
+    try { await fn(); } catch (err) { failed = { step: name, err }; }
+  };
+  await step("debts", async () => {
     // Split paid by a participant: I owe the payer my share, netted against
     // their balance exactly like "Paid by someone else"; nothing for the others.
     if (splitPlan && splitPlan.owe) {
@@ -4460,27 +4556,12 @@ $("#recordForm").addEventListener("submit", async (e) => {
         notes: payload.notes, // same note as the expense
       });
     }
-    // Split paid by me: one "lend" debt per participant (independent records — no links).
-    if (splitPlan && splitPlan.lends) {
-      // Convert everything first, then persist all debts in ONE commitStore()
-      // so a mid-loop interruption can't leave a partial split behind.
-      const newDebts = [];
-      for (const part of splitPlan.lends) {
-        const d = {
-          type: "lend",
-          personId: part.personId,
-          date: payload.date,
-          amount: part.amount,
-          currency: payload.currency,
-          // Same notes as the expense: user's notes first, then the breakdown.
-          notes: payload.notes,
-        };
-        try { await attachConversion(d); } catch (_e) { d.rateUnavailable = true; }
-        newDebts.push(d);
-      }
+    // Split paid by me: the lends converted above, all persisted in ONE
+    // commitStore() so a partial split can't be left behind.
+    if (newLends) {
       loadStore();
       const base = Date.now();
-      newDebts.forEach((d, i) => {
+      newLends.forEach((d, i) => {
         d.id = "debt_" + (base + i).toString(36) + "_" + Math.random().toString(36).slice(2, 6);
         d.createdAt = base + i;
         d.updatedAt = base + i;
@@ -4503,6 +4584,8 @@ $("#recordForm").addEventListener("submit", async (e) => {
       };
       await savePaidByDebts(entered);
     }
+  });
+  await step("rule", async () => {
     // "Make this recurring" — create a rule from the saved record.
     // Allowed when:
     //   (a) the record has no ruleId yet, OR
@@ -4517,23 +4600,22 @@ $("#recordForm").addEventListener("submit", async (e) => {
     ) {
       await createRuleFromAddRecord(savedRecord, isRecreate);
     }
-    // Pending-confirmation callback (Edit flow from dashboard banner)
-    const onSaved = window.__pendingOnSaved;
-    window.__pendingOnSaved = null;
-    if (onSaved && savedRecord) {
-      // Stamp ruleId on the saved record so provenance badge shows up.
-      // The pending callback knows the ruleId; just call it.
-      await onSaved(savedRecord);
-    }
-    closeModal();
-    await loadRecords();
-  } catch (err) {
-    // Storage full (any step): the approved message in #modalError, the
-    // editor stays open as typed. (A later step failing after the record
-    // landed is handled the same way for now.)
-    if (!showSaveError(err, $("#modalError"))) $("#modalError").textContent = err.message;
+  });
+  // Pending-confirmation callback (Edit & Confirm from the dashboard banner):
+  // stamps the rule's id on the saved record and advances the rule. Skipped
+  // (already disarmed) when an earlier step failed.
+  if (onSaved && savedRecord) await step("link", () => onSaved(savedRecord));
+  closeModal();
+  await loadRecords();
+  if (failed) {
+    // Storage full: the approved text for that step. Any other error: its own
+    // message (what the editor line used to show), in the banner since the
+    // editor is closed.
+    showAppToast(failed.err instanceof StorageFullError
+      ? RECORD_STEP_FAILED[failed.step]
+      : (failed.err && failed.err.message) || String(failed.err));
   }
-});
+}
 $("#deleteBtn").addEventListener("click", async () => {
   if (!editingId || !confirm("Delete this record?")) return;
   try {
@@ -6886,7 +6968,15 @@ function renderRecurringSection() {
   }
 }
 
+// A quick double tap on pause / resume must not pause-then-resume (resuming
+// skips the occurrences that fell due while paused): a second toggle of the
+// SAME rule within 600 ms of the last one that ran is ignored.
+const PAUSE_REPEAT_MS = 600;
+const _pauseToggledAt = new Map(); // ruleId → Date.now() of its last toggle
 function togglePauseRule(ruleId) {
+  const now = Date.now();
+  if (now - (_pauseToggledAt.get(ruleId) || 0) < PAUSE_REPEAT_MS) return;
+  _pauseToggledAt.set(ruleId, now);
   loadStore();
   const rule = store.settings.recurring.find((r) => r.id === ruleId);
   if (!rule) return;
@@ -6896,11 +6986,7 @@ function togglePauseRule(ruleId) {
     rule.paused = true;
     rule.updatedAt = new Date().toISOString();
   }
-  try {
-    commitStore();
-  } catch (err) {
-    if (!showSaveError(err)) throw err; // storage full: banner, rule unchanged
-  }
+  commitOrShow(); // storage full: banner, rule unchanged — redrawn either way
   renderRecurringSection();
 }
 
@@ -7116,7 +7202,8 @@ function openRuleEditor(ruleId) {
   document.body.classList.add("modal-open");
 
   document.getElementById("ruleModalClose").onclick = closeRuleModal;
-  document.getElementById("ruleSave").onclick = () => saveRuleFromModal(rule, isNew);
+  const ruleSaveBtn = document.getElementById("ruleSave");
+  ruleSaveBtn.onclick = () => runSave(ruleSaveBtn, () => saveRuleFromModal(rule, isNew));
   document.getElementById("ruleDelete").onclick = () => deleteRuleFromModal(rule);
 }
 
@@ -7195,18 +7282,19 @@ async function saveRuleFromModal(draft, isNew) {
     const idx = store.settings.recurring.findIndex((r) => r.id === draft.id);
     if (idx >= 0) store.settings.recurring[idx] = draft;
   }
-  try {
-    commitStore();
-  } catch (e) {
-    // Storage full: nothing saved — the editor stays open as typed.
-    if (showSaveError(e, err)) return;
-    throw e;
-  }
+  // Storage full: nothing saved — the editor stays open as typed.
+  if (!commitOrShow(err)) return;
   closeRuleModal();
+  // Not awaited: the editor is closed, so the Save guard (runSave) ends here.
+  // The re-run can wait seconds on rate fetches and must not leave the Save
+  // button disabled for the next rule the user opens.
+  refreshAfterRuleSave();
+}
 
-  // Re-run processRecurring so any newly-due occurrences materialize now
-  // (silent path) or land in the dashboard banner (confirm-each path) —
-  // without requiring the user to reload the page.
+// Re-run processRecurring so any newly-due occurrences materialize now
+// (silent path) or land in the dashboard banner (confirm-each path) —
+// without requiring the user to reload the page.
+async function refreshAfterRuleSave() {
   recurringProcessedThisBoot = false;
   await processRecurring();
   await loadRecords();
@@ -7245,13 +7333,8 @@ function deleteRuleFromModal(draft) {
   if (!confirm("Delete this rule? Records it already generated will be kept.")) return;
   loadStore();
   store.settings.recurring = store.settings.recurring.filter((r) => r.id !== draft.id);
-  try {
-    commitStore();
-  } catch (err) {
-    // Storage full: nothing deleted — the top banner, the editor stays open.
-    if (showSaveError(err)) return;
-    throw err;
-  }
+  // Storage full: nothing deleted — the top banner, the editor stays open.
+  if (!commitOrShow()) return;
   renderRecurringSection();
   closeRuleModal();
 }
@@ -7324,16 +7407,24 @@ function renderConfirmBanner() {
       '</div>';
   }
   root.innerHTML = html;
+  // Double-tap guard, one for the whole banner: while a Confirm or Confirm
+  // all runs (it waits on a rate fetch), every banner button — Confirm,
+  // Edit, Skip, the bulk pair — ignores taps, so the queue can't be confirmed
+  // or spliced twice. The lock is #confirmBanner itself, which survives the
+  // re-render each confirm does.
+  const confirmTap = (btn, fn) => runSave(btn, fn, root);
+  const idle = (fn) => () => { if (!saveRunning(root)) fn(); };
   for (const row of root.querySelectorAll(".cb-row")) {
     const i = Number(row.dataset.i);
-    row.querySelector('[data-act="confirm"]').onclick = () => confirmPending(i);
-    row.querySelector('[data-act="edit"]').onclick = () => editPending(i);
-    row.querySelector('[data-act="skip"]').onclick = () => skipPending(i);
+    const c = row.querySelector('[data-act="confirm"]');
+    c.onclick = () => confirmTap(c, () => confirmPending(i));
+    row.querySelector('[data-act="edit"]').onclick = idle(() => editPending(i));
+    row.querySelector('[data-act="skip"]').onclick = idle(() => skipPending(i));
   }
   const ca = document.getElementById("cbConfirmAll");
-  if (ca) ca.addEventListener("click", confirmAllPending);
+  if (ca) ca.addEventListener("click", () => confirmTap(ca, confirmAllPending));
   const sa = document.getElementById("cbSkipAll");
-  if (sa) sa.addEventListener("click", skipAllPending);
+  if (sa) sa.addEventListener("click", idle(skipAllPending));
 }
 
 // Banner Confirm / Skip resolve true when the entry left the queue, false
@@ -7351,12 +7442,7 @@ async function confirmPending(idx) {
   rule.lastGeneratedDate = p.dueDate;
   rule.occurrenceCount = (rule.occurrenceCount || 0) + 1;
   applyEndChecks(rule);
-  try {
-    commitStore();
-  } catch (err) {
-    if (showSaveError(err)) return false;
-    throw err;
-  }
+  if (!commitOrShow()) return false;
   pendingConfirmations.splice(idx, 1);
   await loadRecords();
   renderConfirmBanner();
@@ -7372,12 +7458,7 @@ function skipPending(idx) {
   rule.lastGeneratedDate = p.dueDate;
   rule.occurrenceCount = (rule.occurrenceCount || 0) + 1;
   applyEndChecks(rule);
-  try {
-    commitStore();
-  } catch (err) {
-    if (showSaveError(err)) return false;
-    throw err;
-  }
+  if (!commitOrShow()) return false;
   pendingConfirmations.splice(idx, 1);
   renderConfirmBanner();
   return true;
@@ -7532,13 +7613,8 @@ function setRecRecurringSection(record) {
       const idx = store.records.findIndex((r) => r.id === record.id);
       if (idx >= 0) {
         delete store.records[idx].ruleId;
-        try {
-          commitStore();
-        } catch (err) {
-          // Storage full: the link stays — the top banner, the warning stays.
-          if (showSaveError(err)) return;
-          throw err;
-        }
+        // Storage full: the link stays — the top banner, the warning stays.
+        if (!commitOrShow()) return;
       }
       // Hide orphan, fall through to State A.
       orphanEl.classList.add("hidden");
@@ -7722,13 +7798,7 @@ function renderPeopleSection() {
       const fresh = (store.settings.people || []).find((x) => x.id === p.id);
       if (!fresh) { renderPeopleSection(); return null; } // deleted meanwhile
       change(fresh);
-      try {
-        commitStore();
-      } catch (err) {
-        if (!showSaveError(err)) throw err;
-        renderPeopleSection();
-        return null;
-      }
+      if (!commitOrShow()) { renderPeopleSection(); return null; }
       return fresh;
     };
     colorIn.addEventListener("change", () => {
@@ -7740,7 +7810,12 @@ function renderPeopleSection() {
       if (fresh) nameIn.value = fresh.name;
     });
     iconBtn.addEventListener("click", () => {
-      openPersonIconPicker(p.icon || "person", (next) => {
+      // Highlight the icon as saved now, not as drawn (an earlier pick on
+      // this row changed the stored person, not the render-time `p`).
+      loadStore();
+      const now = (store.settings.people || []).find((x) => x.id === p.id);
+      if (!now) { renderPeopleSection(); return; } // deleted meanwhile
+      openPersonIconPicker(now.icon || "person", (next) => {
         const fresh = editPerson((x) => { x.icon = next; });
         if (fresh) iconBtn.innerHTML = personIconSvg(fresh.icon);
       });
@@ -7749,11 +7824,7 @@ function renderPeopleSection() {
       if (!confirm("Delete this person? Their debt records will remain but become orphaned.")) return;
       loadStore();
       store.settings.people = store.settings.people.filter((x) => x.id !== p.id);
-      try {
-        commitStore();
-      } catch (err) {
-        if (!showSaveError(err)) throw err; // storage full: banner, person stays
-      }
+      commitOrShow(); // storage full: banner, person stays — redrawn either way
       renderPeopleSection();
     });
 
@@ -7801,12 +7872,7 @@ function _paintNewPersonIconTile() {
       id: "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
       name, color, icon: _newPersonIconId,
     });
-    try {
-      commitStore();
-    } catch (err) {
-      if (showSaveError(err)) return; // storage full: banner, the row stays as typed
-      throw err;
-    }
+    if (!commitOrShow()) return; // storage full: banner, the row stays as typed
     document.getElementById("newPersonName").value = "";
     _newPersonIconId = "person";
     _paintNewPersonIconTile();
@@ -8035,12 +8101,7 @@ function setDebtPerson(id) {
     loadStore();
     const newId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
     store.settings.people.push({ id: newId, name, color, icon: "person" });
-    try {
-      commitStore();
-    } catch (err) {
-      if (showSaveError(err)) return; // storage full: banner, form stays as typed
-      throw err;
-    }
+    if (!commitOrShow()) return; // storage full: banner, form stays as typed
     document.getElementById("dbtNewPersonName").value = "";
     form.classList.add("hidden");
     buildDebtPersonMenu();
@@ -8124,12 +8185,7 @@ async function saveDebtFromModal() {
     }
 
     store.debts[at] = updated;
-    try {
-      commitStore();
-    } catch (e) {
-      if (showSaveError(e, err)) return; // storage full: the editor stays open
-      throw e;
-    }
+    if (!commitOrShow(err)) return; // storage full: the editor stays open
     closeDebtModal();
     rerenderActiveDebtView();
     return;
@@ -8243,12 +8299,9 @@ function openSplitConfirmModal(plan, defaultCurrency, personId) {
     });
     loadStore();
     store.debts.push(recA, recB);
-    try {
-      commitStore();
-    } catch (e) {
-      // Storage full: both halves are one write, so neither landed — back
-      // to the debt editor, still as typed, with the message in #debtError.
-      if (!showSaveError(e, document.getElementById("debtError"))) throw e;
+    // Storage full: both halves are one write, so neither landed — back
+    // to the debt editor, still as typed, with the message in #debtError.
+    if (!commitOrShow(document.getElementById("debtError"))) {
       closeSplitConfirmModal();
       return;
     }
@@ -8274,13 +8327,8 @@ function deleteDebtFromModal() {
   if (!confirm("Delete this debt record?")) return;
   loadStore();
   store.debts = store.debts.filter((d) => d.id !== editingDebtId);
-  try {
-    commitStore();
-  } catch (err) {
-    // Storage full: nothing deleted — the top banner, the editor stays open.
-    if (showSaveError(err)) return;
-    throw err;
-  }
+  // Storage full: nothing deleted — the top banner, the editor stays open.
+  if (!commitOrShow()) return;
   closeDebtModal();
   if (currentView === "dashboard" && currentMode === "debt") {
     renderDebtDashboard();
@@ -8291,7 +8339,9 @@ function deleteDebtFromModal() {
   }
 }
 
-document.getElementById("dbtSave")?.addEventListener("click", saveDebtFromModal);
+// Double-tap guard: a second tap while the rate fetch runs is ignored.
+document.getElementById("dbtSave")?.addEventListener("click", (e) =>
+  runSave(e.currentTarget, saveDebtFromModal));
 document.getElementById("dbtDelete")?.addEventListener("click", deleteDebtFromModal);
 
 // Set in Task 11
@@ -8874,13 +8924,8 @@ document.getElementById("dbtMsDelete")?.addEventListener("click", () => {
   if (!confirm("Delete " + debtSelected.size + " debt record(s)? This can't be undone.")) return;
   loadStore();
   store.debts = (store.debts || []).filter((d) => !debtSelected.has(d.id));
-  try {
-    commitStore();
-  } catch (err) {
-    // Storage full: nothing deleted — the top banner, the selection stays.
-    if (showSaveError(err)) return;
-    throw err;
-  }
+  // Storage full: nothing deleted — the top banner, the selection stays.
+  if (!commitOrShow()) return;
   debtSelected.clear();
   // Stay in multi-select mode but re-render
   rerenderActiveDebtView();
