@@ -293,13 +293,44 @@ test("pendingStillDue: rule present, active, entry still queued -> true", () => 
   assert.equal(R.pendingStillDue(rule, e, [{ ruleId: "a", dueDate: "2026-05-02" }]), true);
 });
 
-test("pendingStillDue: already taken (left the queue) / rule gone / paused -> false", () => {
+test("pendingStillDue: already taken (left the queue) / rule gone -> false", () => {
   const rule = ruleDaily("2026-05-01", { id: "a", autoConfirm: false });
   const e = { ruleId: "a", dueDate: "2026-05-02" };
   assert.equal(R.pendingStillDue(rule, e, []), false);
   assert.equal(R.pendingStillDue(rule, e, [{ ruleId: "a", dueDate: "2026-05-03" }]), false);
   assert.equal(R.pendingStillDue(undefined, e, [e]), false);
-  assert.equal(R.pendingStillDue({ ...rule, paused: true }, e, [e]), false);
+});
+
+test("pendingStillDue: a paused rule's queued row is still actionable (v101 behaviour)", () => {
+  const rule = ruleDaily("2026-05-01", { id: "a", autoConfirm: false, paused: true });
+  const e = { ruleId: "a", dueDate: "2026-05-02" };
+  assert.equal(R.pendingStillDue(rule, e, [e]), true);
+});
+
+test("end-dated rule, out of order: confirm the end-date row first, the earlier rows stay confirmable", () => {
+  const rule = {
+    id: "m", type: "expense", category: "Rent", subcategory: "", amount: 100, currency: "THB", notes: "",
+    cadence: { kind: "monthly", dayOfMonth: 1 }, startDate: "2026-09-01", endDate: "2026-11-01",
+    occurrenceCount: 0, autoConfirm: false, paused: false,
+  };
+  const due = R.computeOccurrences(rule, "2026-12-21");
+  assert.deepEqual(due, ["2026-09-01", "2026-10-01", "2026-11-01"]);
+  const queue = due.map((d) => ({ ruleId: "m", dueDate: d }));
+  // Confirm the end-date row first: the end check pauses the rule.
+  R.advanceRule(rule, "2026-11-01");
+  queue.splice(R.pendingIndex(queue, "m", "2026-11-01"), 1);
+  assert.equal(rule.paused, true);
+  // The earlier rows are still due and confirmable...
+  for (const d of ["2026-09-01", "2026-10-01"]) {
+    const e = { ruleId: "m", dueDate: d };
+    assert.equal(R.pendingStillDue(rule, e, queue), true, d + " should stay confirmable");
+    R.advanceRule(rule, d);
+    queue.splice(R.pendingIndex(queue, "m", d), 1);
+  }
+  // ...each counted, the bookmark never went back, nothing regenerates.
+  assert.equal(rule.occurrenceCount, 3);
+  assert.equal(rule.lastGeneratedDate, "2026-11-01");
+  assert.deepEqual(R.computeOccurrences(rule, "2026-12-21"), []);
 });
 
 test("pendingStillDue: an earlier row after a later one was confirmed is still due", () => {

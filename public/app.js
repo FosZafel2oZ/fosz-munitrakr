@@ -7561,7 +7561,7 @@ function removePending(p) {
   const at = pendingConfirmations.findIndex((x) => x.ruleId === p.ruleId && x.dueDate === p.dueDate);
   if (at >= 0) pendingConfirmations.splice(at, 1);
 }
-// No longer due (rule gone or paused, or someone else took the occurrence):
+// No longer due (rule gone, or someone else took the occurrence):
 // drop it from the banner, write nothing.
 function dropPending(p) {
   removePending(p);
@@ -7575,8 +7575,8 @@ function dropPending(p) {
 // all / Skip all stop instead of looping forever.
 // Confirm waits on a rate fetch, so the store is read again afterwards: the
 // rule is re-found by id and the occurrence must still be due
-// (pendingStillDue: the rule exists and isn't paused, and the entry — same
-// rule, same date — is still queued); otherwise it is dropped and nothing is
+// (pendingStillDue: the rule exists and the entry — same rule, same date —
+// is still queued; a paused rule's rows stay actionable, as in v101); otherwise it is dropped and nothing is
 // written. A rule edited or renamed during the wait gets its record built
 // again from the rule as saved (recordMatchesRule), up to 3 tries.
 async function confirmPending(p) {

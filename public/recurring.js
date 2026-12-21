@@ -168,13 +168,16 @@
     if (!Array.isArray(queue)) return -1;
     return queue.findIndex((x) => x && x.ruleId === ruleId && x.dueDate === dueDate);
   }
-  // A banner entry may still be confirmed: its rule (re-found by id) exists
-  // and isn't paused, and the entry — same rule, same date — is still in the
-  // queue, so nobody else has confirmed or skipped that occurrence meanwhile.
+  // A banner entry may still be confirmed or skipped: its rule (re-found by
+  // id) exists and the entry — same rule, same date — is still in the queue,
+  // so nobody else has confirmed or skipped that occurrence meanwhile.
   // Queue membership, not the bookmark, decides: rows of one rule can be
   // confirmed out of order, so a later date may already be the bookmark.
+  // A paused rule does NOT make a queued row stale: confirming the row due
+  // on an end date first pauses the rule (applyEndChecks), and the earlier
+  // rows must stay confirmable (a later re-run removes a paused rule's rows).
   function pendingStillDue(rule, entry, queue) {
-    return !!rule && !!entry && !rule.paused &&
+    return !!rule && !!entry &&
       pendingIndex(queue, entry.ruleId, entry.dueDate) !== -1;
   }
   // Count one occurrence (`dateStr`) as generated or skipped. The bookmark
