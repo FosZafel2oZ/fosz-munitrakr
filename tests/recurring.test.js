@@ -237,3 +237,113 @@ test("buildRecordFromRule clones template + sets date and ruleId, no fx fields",
   assert.equal(rec.convertedAmount, undefined);
   assert.equal(rec.rate, undefined);
 });
+
+/* ---- Re-checks after an await (v102: recurring-run race) ---- */
+
+test("draftStillValid: unchanged rule -> true", () => {
+  const r = ruleDaily("2026-05-01", { lastGeneratedDate: "2026-05-10", occurrenceCount: 10 });
+  const snap = R.ruleSnapshot(r);
+  const fresh = JSON.parse(JSON.stringify(r)); // reloaded from storage
+  assert.equal(R.draftStillValid(fresh, snap), true);
+});
+
+test("draftStillValid: rule gone -> false", () => {
+  const snap = R.ruleSnapshot(ruleDaily("2026-05-01"));
+  assert.equal(R.draftStillValid(undefined, snap), false);
+  assert.equal(R.draftStillValid(null, snap), false);
+});
+
+test("draftStillValid: rule paused meanwhile -> false", () => {
+  const r = ruleDaily("2026-05-01");
+  const snap = R.ruleSnapshot(r);
+  assert.equal(R.draftStillValid({ ...r, paused: true }, snap), false);
+});
+
+test("draftStillValid: bookmark moved meanwhile (lastGeneratedDate or occurrenceCount) -> false", () => {
+  const r = ruleDaily("2026-05-01", { lastGeneratedDate: "2026-05-10", occurrenceCount: 10 });
+  const snap = R.ruleSnapshot(r);
+  assert.equal(R.draftStillValid({ ...r, lastGeneratedDate: "2026-05-12" }, snap), false);
+  assert.equal(R.draftStillValid({ ...r, occurrenceCount: 11 }, snap), false);
+});
+
+test("draftStillValid: rule edited meanwhile (amount, category rename) -> false", () => {
+  const r = ruleDaily("2026-05-01");
+  const snap = R.ruleSnapshot(r);
+  assert.equal(R.draftStillValid({ ...r, amount: 2 }, snap), false);
+  assert.equal(R.draftStillValid({ ...r, category: "Y" }, snap), false);
+});
+
+test("pendingIndex: finds by rule id AND due date; -1 when gone", () => {
+  const q = [
+    { ruleId: "a", dueDate: "2026-05-01" },
+    { ruleId: "b", dueDate: "2026-05-01" },
+    { ruleId: "a", dueDate: "2026-06-01" },
+  ];
+  assert.equal(R.pendingIndex(q, "a", "2026-06-01"), 2);
+  assert.equal(R.pendingIndex(q, "b", "2026-05-01"), 1);
+  assert.equal(R.pendingIndex(q, "b", "2026-06-01"), -1);
+  assert.equal(R.pendingIndex(null, "a", "2026-05-01"), -1);
+});
+
+test("pendingStillDue: rule present, active, entry still queued -> true", () => {
+  const rule = ruleDaily("2026-05-01", { id: "a", autoConfirm: false });
+  const e = { ruleId: "a", dueDate: "2026-05-02" };
+  assert.equal(R.pendingStillDue(rule, e, [e]), true);
+  // A rebuilt queue holds new objects: matched by key, not identity.
+  assert.equal(R.pendingStillDue(rule, e, [{ ruleId: "a", dueDate: "2026-05-02" }]), true);
+});
+
+test("pendingStillDue: already taken (left the queue) / rule gone / paused -> false", () => {
+  const rule = ruleDaily("2026-05-01", { id: "a", autoConfirm: false });
+  const e = { ruleId: "a", dueDate: "2026-05-02" };
+  assert.equal(R.pendingStillDue(rule, e, []), false);
+  assert.equal(R.pendingStillDue(rule, e, [{ ruleId: "a", dueDate: "2026-05-03" }]), false);
+  assert.equal(R.pendingStillDue(undefined, e, [e]), false);
+  assert.equal(R.pendingStillDue({ ...rule, paused: true }, e, [e]), false);
+});
+
+test("pendingStillDue: an earlier row after a later one was confirmed is still due", () => {
+  const rule = ruleDaily("2026-05-01", { id: "a", autoConfirm: false, lastGeneratedDate: "2026-05-03" });
+  const e = { ruleId: "a", dueDate: "2026-05-02" };
+  assert.equal(R.pendingStillDue(rule, e, [e]), true);
+});
+
+test("advanceRule: moves the bookmark forward and counts", () => {
+  const r = ruleDaily("2026-05-01", { lastGeneratedDate: "2026-05-01", occurrenceCount: 1 });
+  R.advanceRule(r, "2026-05-02");
+  assert.equal(r.lastGeneratedDate, "2026-05-02");
+  assert.equal(r.occurrenceCount, 2);
+  const fresh = ruleDaily("2026-05-01"); // never generated
+  R.advanceRule(fresh, "2026-05-01");
+  assert.equal(fresh.lastGeneratedDate, "2026-05-01");
+  assert.equal(fresh.occurrenceCount, 1);
+});
+
+test("advanceRule: an earlier date never moves the bookmark back (out-of-order confirms)", () => {
+  const r = ruleDaily("2026-05-01", { lastGeneratedDate: "2026-05-03", occurrenceCount: 3 });
+  R.advanceRule(r, "2026-05-02");
+  assert.equal(r.lastGeneratedDate, "2026-05-03");
+  assert.equal(r.occurrenceCount, 4);
+  // ...so the next run starts after 05-03, not again at 05-03.
+  assert.deepEqual(R.computeOccurrences(r, "2026-05-04"), ["2026-05-04"]);
+});
+
+test("advanceRule: applies the end checks", () => {
+  const r = ruleDaily("2026-05-01", { maxOccurrences: 2, occurrenceCount: 1 });
+  R.advanceRule(r, "2026-05-02");
+  assert.equal(r.paused, true);
+  const d = ruleDaily("2026-05-01", { endDate: "2026-05-05" });
+  R.advanceRule(d, "2026-05-05");
+  assert.equal(d.paused, true);
+});
+
+test("recordMatchesRule: same fields -> true; edited amount / renamed category / other rule -> false", () => {
+  const rule = ruleDaily("2026-05-01", { category: "Food", subcategory: "Coffee", amount: 120, notes: "n" });
+  const rec = R.buildRecordFromRule(rule, "2026-05-02");
+  rec.convertedAmount = 4; rec.rate = 0.03; // FX fields don't matter
+  assert.equal(R.recordMatchesRule(rec, rule), true);
+  assert.equal(R.recordMatchesRule(rec, { ...rule, amount: 150 }), false);
+  assert.equal(R.recordMatchesRule(rec, { ...rule, category: "Meals" }), false);
+  assert.equal(R.recordMatchesRule(rec, { ...rule, id: "r2" }), false);
+  assert.equal(R.recordMatchesRule(rec, null), false);
+});

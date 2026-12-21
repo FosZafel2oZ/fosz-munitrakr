@@ -147,6 +147,54 @@
     };
   }
 
+  // ---- Re-checks after an await (processRecurring / banner Confirm) ----
+  // The rule as it was when drafts were built from it. Any change to the
+  // stored rule meanwhile (an edit, a pause, a rename, a bookmark that moved)
+  // makes the snapshot differ.
+  function ruleSnapshot(rule) {
+    return JSON.stringify(rule);
+  }
+  // A processRecurring draft may still be committed: its rule (re-found by id
+  // in the freshly loaded store) exists, isn't paused, and hasn't changed at
+  // all since the draft was built. Otherwise the draft is dropped; the next
+  // run regenerates whatever is still due from the rule as it is now.
+  function draftStillValid(freshRule, snapshot) {
+    return !!freshRule && !freshRule.paused && ruleSnapshot(freshRule) === snapshot;
+  }
+  // Position of the banner entry for (ruleId, dueDate) in the queue, -1 when
+  // it has left the queue (confirmed, skipped, or a re-run no longer finds it
+  // due).
+  function pendingIndex(queue, ruleId, dueDate) {
+    if (!Array.isArray(queue)) return -1;
+    return queue.findIndex((x) => x && x.ruleId === ruleId && x.dueDate === dueDate);
+  }
+  // A banner entry may still be confirmed: its rule (re-found by id) exists
+  // and isn't paused, and the entry — same rule, same date — is still in the
+  // queue, so nobody else has confirmed or skipped that occurrence meanwhile.
+  // Queue membership, not the bookmark, decides: rows of one rule can be
+  // confirmed out of order, so a later date may already be the bookmark.
+  function pendingStillDue(rule, entry, queue) {
+    return !!rule && !!entry && !rule.paused &&
+      pendingIndex(queue, entry.ruleId, entry.dueDate) !== -1;
+  }
+  // Count one occurrence (`dateStr`) as generated or skipped. The bookmark
+  // never moves backwards: confirming an earlier row after a later one must
+  // not make the next run generate the later date again.
+  function advanceRule(rule, dateStr) {
+    if (!rule.lastGeneratedDate || dateStr > rule.lastGeneratedDate) rule.lastGeneratedDate = dateStr;
+    rule.occurrenceCount = (rule.occurrenceCount || 0) + 1;
+    applyEndChecks(rule);
+  }
+  // The fields a rule hands to its records. A record built before an await
+  // still matches its rule when a fresh build of the same date would carry
+  // the same values (an edit or a category rename meanwhile makes it stale).
+  const RULE_RECORD_FIELDS = ["type", "category", "subcategory", "amount", "currency", "notes", "ruleId"];
+  function recordMatchesRule(rec, rule) {
+    if (!rec || !rule) return false;
+    const fresh = buildRecordFromRule(rule, rec.date);
+    return RULE_RECORD_FIELDS.every((k) => rec[k] === fresh[k]);
+  }
+
   function unpauseRule(rule, todayStr) {
     rule.paused = false;
     if (rule.lastGeneratedDate) {
@@ -162,5 +210,7 @@
     addDays, addMonths, addYears, cmpYMD,
     computeOccurrences, applyEndChecks, buildRecordFromRule,
     unpauseRule,
+    ruleSnapshot, draftStillValid, pendingIndex, pendingStillDue,
+    advanceRule, recordMatchesRule,
   };
 });

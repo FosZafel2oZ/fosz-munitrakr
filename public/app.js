@@ -42,7 +42,13 @@ let summaryPrev = "dashboard"; // view the Summary page returns to
 
 /* ---- Recurring rules runtime state ---- */
 let pendingConfirmations = []; // [{ ruleId, dueDate, rule }] — derived, not persisted
-let recurringProcessedThisBoot = false;
+let recurringProcessedThisBoot = false; // the boot run has started (boot only)
+let _recurringRun = null;  // the processRecurring run in progress (a promise)
+let _recurringNext = null; // { promise, source } — the one fresh run queued behind it
+// Bumped by applyBackupData when a restore replaces the saved data: code that
+// awaited something (a recurring run, a banner Confirm) compares it and
+// writes nothing into the restored data.
+let storeGeneration = 0;
 
 const FALLBACK = [
   "#7c5cff","#00d2b4","#ff6b81","#ffb84d","#4dabff",
@@ -982,6 +988,9 @@ async function api(path, method = "GET", body) {
   if (path === "/records" && method === "POST") {
     const r = sanitizeRecord(body);
     await attachConversion(r, body.manualRate);
+    // The rate fetch can take seconds and any other save reloads the global
+    // store meanwhile: push into a freshly read store, not the one from before.
+    loadStore();
     const rec = { id: uid(), ...r, createdAt: Date.now(), updatedAt: Date.now() };
     store.records.push(rec);
     commitStore();
@@ -1163,38 +1172,84 @@ async function enterApp() {
   })();
 }
 
-/* ---- Recurring rules: generate due records on app boot ----
+/* ---- Recurring rules: generate due records ----
+   processRecurring(source) is single-flight: one run at a time. A call while
+   a run is in progress waits for it and then starts ONE fresh run (calls
+   that arrive while that fresh run is still queued share it — it hasn't read
+   the store yet, so it sees their changes too). source: "boot" (the launch
+   run, guarded by recurringProcessedThisBoot) or "rule" (the re-run after a
+   rule Save, refreshAfterRuleSave). Each run:
    Phase 1: walk every rule, decide which records would be auto-confirmed and
             which would land in the pending queue. Build all record drafts up
-            front but DON'T call attachConversion yet.
+            front (each with a snapshot of its rule) but DON'T call
+            attachConversion yet.
    Phase 2: run attachConversion on every draft in parallel — for THB-only
             users this is a no-op; for multi-currency users this cuts startup
             from O(N) serial network calls to ~1 round-trip per unique date+pair.
-   Phase 3: commit drafts to store.records, advance bookmarks, save once. */
-async function processRecurring() {
-  if (recurringProcessedThisBoot) return;
-  recurringProcessedThisBoot = true;
+            Each FX request gives up after 8 s (finance-helpers.js).
+   Phase 3: if a restore replaced the data meanwhile (storeGeneration), drop
+            everything. Otherwise reload the store, re-find each rule by id and
+            drop its drafts when it is gone, paused or changed in any way since
+            Phase 1 (draftStillValid — the next run regenerates what is still
+            due). Push the rest into the fresh store, advance the fresh rules,
+            save once. */
+function processRecurring(source = "boot") {
+  if (source === "boot") {
+    if (recurringProcessedThisBoot) return Promise.resolve();
+    recurringProcessedThisBoot = true;
+  }
+  if (_recurringNext) {
+    // A fresh run is already queued: share it. A rule Save among its callers
+    // gets the rule Save's failure text.
+    if (source === "rule") _recurringNext.source = "rule";
+    return _recurringNext.promise;
+  }
+  if (_recurringRun) {
+    const next = { source };
+    next.promise = _recurringRun.catch(() => {}).then(() => {
+      _recurringNext = null;
+      return processRecurring(next.source === "rule" ? "rule" : "queued");
+    });
+    _recurringNext = next;
+    return next.promise;
+  }
+  const run = recurringRun(source).finally(() => {
+    if (_recurringRun === run) _recurringRun = null;
+  });
+  _recurringRun = run;
+  return run;
+}
+
+// The rule Save's re-run could not save its records (spec 1.2 style text).
+const RULE_RUN_FAILED =
+  "Saved the rule, but couldn't add its records. Your phone's storage may be full.";
+
+async function recurringRun(source) {
+  const gen = storeGeneration;
   loadStore();
   const today = ymd(new Date());
-  pendingConfirmations = [];
-
-  const drafts = []; // [{ rec, rule, date }] — auto-confirm only
+  const pending = [];
+  const drafts = []; // [{ rec, ruleId, date, snap }] — auto-confirm only
   for (const rule of (store.settings.recurring || [])) {
     if (rule.paused || !rule.cadence) continue;
     const dueDates = computeOccurrences(rule, today);
     if (!dueDates.length) continue;
 
     if (rule.autoConfirm) {
+      const snap = recRuleSnapshot(rule);
       for (const date of dueDates) {
         const rec = buildRecordFromRule(rule, date);
-        drafts.push({ rec, rule, date });
+        drafts.push({ rec, ruleId: rule.id, date, snap });
       }
     } else {
       for (const date of dueDates) {
-        pendingConfirmations.push({ ruleId: rule.id, dueDate: date, rule });
+        pending.push({ ruleId: rule.id, dueDate: date, rule });
       }
     }
   }
+  // Same tick as the read above: a banner Confirm that commits later removes
+  // its entry from this new queue by rule id + date.
+  pendingConfirmations = pending;
 
   if (!drafts.length) return;
 
@@ -1206,29 +1261,56 @@ async function processRecurring() {
     catch (_e) { d.rec.rateUnavailable = true; }
   }));
 
-  // Phase 3 — commit. Group by rule so end-checks apply correctly per-rule.
+  // Phase 3 — commit into the store as it is NOW (any other save during the
+  // wait reloaded it). A restore meanwhile: never write into restored data.
+  if (storeGeneration !== gen) return;
+  loadStore();
   const byRule = new Map();
   for (const d of drafts) {
-    const arr = byRule.get(d.rule.id) || [];
+    const arr = byRule.get(d.ruleId) || [];
     arr.push(d);
-    byRule.set(d.rule.id, arr);
+    byRule.set(d.ruleId, arr);
   }
-  for (const [, list] of byRule) {
+  let added = 0;
+  for (const [ruleId, list] of byRule) {
+    const rule = store.settings.recurring.find((r) => r.id === ruleId);
+    if (!recDraftStillValid(rule, list[0].snap)) continue; // gone / paused / changed
     // Sort by date ascending so applyEndChecks "stops at the cap" lands right.
     list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     for (const d of list) {
-      if (d.rule.paused) break; // applyEndChecks below may have paused mid-rule
+      if (rule.paused) break; // applyEndChecks below may have paused mid-rule
       store.records.push(d.rec);
-      d.rule.lastGeneratedDate = d.date;
-      d.rule.occurrenceCount = (d.rule.occurrenceCount || 0) + 1;
-      applyEndChecks(d.rule);
+      recAdvanceRule(rule, d.date);
+      added++;
     }
   }
+  if (!added) return;
   // Storage full: nothing is lost — the store reloads, so the rules keep
-  // their old bookmarks and the next launch generates the same records again.
-  // One banner for the whole run (not one per record). Carries on either way.
-  commitOrShow();
+  // their old bookmarks and the next run generates the same records again.
+  // One banner for the whole run (not one per record); the launch run says
+  // "Couldn't save…", a rule Save's re-run says the rule saved but its
+  // records didn't. The run carries on (resolves) either way.
+  try {
+    commitStore();
+  } catch (err) {
+    if (!(err instanceof StorageFullError)) throw err;
+    showAppToast(source === "rule" ? RULE_RUN_FAILED : err.message);
+  }
 }
+
+// v102 re-check helpers from recurring.js. Transition guard for a mixed
+// service-worker cache: with an older cached recurring.js they are missing
+// and the pre-v102 behaviour applies for that one load (commit without the
+// re-check, advance as before) instead of throwing.
+const recRuleSnapshot = typeof ruleSnapshot === "function" ? ruleSnapshot : (r) => JSON.stringify(r);
+const recDraftStillValid = typeof draftStillValid === "function" ? draftStillValid : (r) => !!r;
+const recPendingStillDue = typeof pendingStillDue === "function" ? pendingStillDue : (r) => !!r;
+const recRecordMatchesRule = typeof recordMatchesRule === "function" ? recordMatchesRule : () => true;
+const recAdvanceRule = typeof advanceRule === "function" ? advanceRule : (rule, date) => {
+  rule.lastGeneratedDate = date;
+  rule.occurrenceCount = (rule.occurrenceCount || 0) + 1;
+  applyEndChecks(rule);
+};
 
 async function loadRecords() {
   records = await api("/records");
@@ -4343,7 +4425,11 @@ const COLOUR_DETOUR_HOLD_MS = 600;
 $("#recordForm").addEventListener("submit", (e) => {
   e.preventDefault();
   if (Date.now() - _colourDetourAt < COLOUR_DETOUR_HOLD_MS) return;
-  runSave($("#saveBtn"), submitRecordForm);
+  const run = runSave($("#saveBtn"), submitRecordForm);
+  // The banner ignores taps (drawn disabled) while this save runs: an Edit &
+  // Confirm closed mid-save must not race a banner Confirm of the same row.
+  syncBannerBusy();
+  run.finally(syncBannerBusy);
 });
 // Bill-approved banners for a record that saved when a later step didn't
 // (spec 1.3): the editor closes (a second Save would add the record again),
@@ -4763,6 +4849,9 @@ function applyBackupData(data, msgEl) {
     loadStore(); // back to what is saved
     throw new Error("this phone's storage is full.");
   }
+  // A recurring run or banner Confirm waiting on a rate must not write into
+  // the restored data (they compare this before writing).
+  storeGeneration++;
   driveMarkRestored(); // the next backup keeps a copy of today's Drive file first
   const m = msgEl || $("#backupMsg");
   m.style.color = "var(--in)";
@@ -7280,7 +7369,17 @@ async function saveRuleFromModal(draft, isNew) {
     store.settings.recurring.push(draft);
   } else {
     const idx = store.settings.recurring.findIndex((r) => r.id === draft.id);
-    if (idx >= 0) store.settings.recurring[idx] = draft;
+    if (idx >= 0) {
+      // The editor's copy was taken when it opened; a recurring run or a
+      // banner Confirm/Skip may have advanced the stored rule since. The
+      // editor never changes the bookkeeping, so keep the stored values —
+      // an old bookmark would make the next run generate those dates again.
+      const cur = store.settings.recurring[idx];
+      draft.lastGeneratedDate = cur.lastGeneratedDate;
+      draft.occurrenceCount = cur.occurrenceCount;
+      draft.paused = cur.paused;
+      store.settings.recurring[idx] = draft;
+    }
   }
   // Storage full: nothing saved — the editor stays open as typed.
   if (!commitOrShow(err)) return;
@@ -7294,9 +7393,13 @@ async function saveRuleFromModal(draft, isNew) {
 // Re-run processRecurring so any newly-due occurrences materialize now
 // (silent path) or land in the dashboard banner (confirm-each path) —
 // without requiring the user to reload the page.
+// Single flight (processRecurring): a run still in progress (the launch run
+// waiting on rates, or an earlier Save's re-run) is awaited first, then one
+// fresh run reads the rules as saved. Storage full: that run shows "Saved
+// the rule, but couldn't add its records. …" once. Any other error is
+// swallowed like the launch run's; the lists are refreshed either way.
 async function refreshAfterRuleSave() {
-  recurringProcessedThisBoot = false;
-  await processRecurring();
+  try { await processRecurring("rule"); } catch (_e) { /* never blocks the UI */ }
   await loadRecords();
   renderRecurringSection();
   renderConfirmBanner();
@@ -7371,6 +7474,23 @@ if (_addRecBtn) _addRecBtn.addEventListener("click", () => openRuleEditor(null))
 })();
 
 /* ---- Confirmation banner (Task 14) ---- */
+// The banner is locked while a banner Confirm / Confirm all runs (its own
+// runSave lock, #confirmBanner) and while the record editor's save runs
+// (#saveBtn — e.g. an Edit & Confirm still saving after its editor was
+// closed). Locked, every banner button ignores taps and is drawn disabled —
+// also the buttons a re-render draws during the lock (a Confirm all renders
+// after each entry) — and syncBannerBusy() enables them again once the lock
+// owner finishes.
+function bannerLocked() {
+  const root = document.getElementById("confirmBanner");
+  return (!!root && saveRunning(root)) || saveRunning(document.getElementById("saveBtn"));
+}
+function syncBannerBusy() {
+  const root = document.getElementById("confirmBanner");
+  if (!root) return;
+  const busy = bannerLocked();
+  for (const b of root.querySelectorAll("button")) b.disabled = busy;
+}
 function renderConfirmBanner() {
   const root = document.getElementById("confirmBanner");
   if (!root) return;
@@ -7411,63 +7531,96 @@ function renderConfirmBanner() {
   // all runs (it waits on a rate fetch), every banner button — Confirm,
   // Edit, Skip, the bulk pair — ignores taps, so the queue can't be confirmed
   // or spliced twice. The lock is #confirmBanner itself, which survives the
-  // re-render each confirm does.
-  const confirmTap = (btn, fn) => runSave(btn, fn, root);
-  const idle = (fn) => () => { if (!saveRunning(root)) fn(); };
+  // re-render each confirm does. The record editor's save locks it too.
+  // Each row acts on its own entry (rule id + date), not on a position, so a
+  // queue rebuilt by a re-run can't make a row act on another occurrence.
+  const confirmTap = (btn, fn) => {
+    if (bannerLocked()) return;
+    const run = runSave(btn, fn, root);
+    syncBannerBusy();
+    run.finally(syncBannerBusy);
+  };
+  const idle = (fn) => () => { if (!bannerLocked()) fn(); };
   for (const row of root.querySelectorAll(".cb-row")) {
-    const i = Number(row.dataset.i);
+    const p = shown[Number(row.dataset.i)];
     const c = row.querySelector('[data-act="confirm"]');
-    c.onclick = () => confirmTap(c, () => confirmPending(i));
-    row.querySelector('[data-act="edit"]').onclick = idle(() => editPending(i));
-    row.querySelector('[data-act="skip"]').onclick = idle(() => skipPending(i));
+    c.onclick = () => confirmTap(c, () => confirmPending(p));
+    row.querySelector('[data-act="edit"]').onclick = idle(() => editPending(p));
+    row.querySelector('[data-act="skip"]').onclick = idle(() => skipPending(p));
   }
   const ca = document.getElementById("cbConfirmAll");
   if (ca) ca.addEventListener("click", () => confirmTap(ca, confirmAllPending));
   const sa = document.getElementById("cbSkipAll");
   if (sa) sa.addEventListener("click", idle(skipAllPending));
+  syncBannerBusy();
 }
 
-// Banner Confirm / Skip resolve true when the entry left the queue, false
-// when it stayed (storage full: the top banner shows and the rule is
-// unchanged), so Confirm all / Skip all stop instead of looping forever.
-async function confirmPending(idx) {
-  const p = pendingConfirmations[idx];
-  if (!p) return false;
-  loadStore();
-  const rule = store.settings.recurring.find((r) => r.id === p.ruleId);
-  if (!rule) { pendingConfirmations.splice(idx, 1); renderConfirmBanner(); return true; }
-  const rec = buildRecordFromRule(rule, p.dueDate);
-  try { await attachConversion(rec); } catch (_e) { rec.rateUnavailable = true; }
-  store.records.push(rec);
-  rule.lastGeneratedDate = p.dueDate;
-  rule.occurrenceCount = (rule.occurrenceCount || 0) + 1;
-  applyEndChecks(rule);
-  if (!commitOrShow()) return false;
-  pendingConfirmations.splice(idx, 1);
-  await loadRecords();
+// The queue entry for the same occurrence (rule id + due date) leaves the
+// queue — the queue may have been rebuilt since `p` was read.
+function removePending(p) {
+  const at = pendingConfirmations.findIndex((x) => x.ruleId === p.ruleId && x.dueDate === p.dueDate);
+  if (at >= 0) pendingConfirmations.splice(at, 1);
+}
+// No longer due (rule gone or paused, or someone else took the occurrence):
+// drop it from the banner, write nothing.
+function dropPending(p) {
+  removePending(p);
   renderConfirmBanner();
   return true;
 }
 
-function skipPending(idx) {
-  const p = pendingConfirmations[idx];
+// Banner Confirm / Skip take the queue entry and resolve true when it left
+// the queue, false when it stayed (storage full: the top banner shows and
+// the rule is unchanged; a restore replaced the data meanwhile), so Confirm
+// all / Skip all stop instead of looping forever.
+// Confirm waits on a rate fetch, so the store is read again afterwards: the
+// rule is re-found by id and the occurrence must still be due
+// (pendingStillDue: the rule exists and isn't paused, and the entry — same
+// rule, same date — is still queued); otherwise it is dropped and nothing is
+// written. A rule edited or renamed during the wait gets its record built
+// again from the rule as saved (recordMatchesRule), up to 3 tries.
+async function confirmPending(p) {
+  if (!p) return false;
+  const gen = storeGeneration;
+  for (let tries = 0; tries < 3; tries++) {
+    loadStore();
+    let rule = store.settings.recurring.find((r) => r.id === p.ruleId);
+    if (!recPendingStillDue(rule, p, pendingConfirmations)) return dropPending(p);
+    const rec = buildRecordFromRule(rule, p.dueDate);
+    try { await attachConversion(rec); } catch (_e) { rec.rateUnavailable = true; }
+    if (storeGeneration !== gen) return false; // restored meanwhile: write nothing
+    loadStore();
+    rule = store.settings.recurring.find((r) => r.id === p.ruleId);
+    if (!recPendingStillDue(rule, p, pendingConfirmations)) return dropPending(p);
+    if (!recRecordMatchesRule(rec, rule)) continue; // edited meanwhile: build again
+    store.records.push(rec);
+    recAdvanceRule(rule, p.dueDate);
+    if (!commitOrShow()) return false;
+    removePending(p);
+    await loadRecords();
+    renderConfirmBanner();
+    return true;
+  }
+  renderConfirmBanner(); // the rule kept changing: left queued, tap again
+  return false;
+}
+
+function skipPending(p) {
   if (!p) return false;
   loadStore();
   const rule = store.settings.recurring.find((r) => r.id === p.ruleId);
-  if (!rule) { pendingConfirmations.splice(idx, 1); renderConfirmBanner(); return true; }
-  rule.lastGeneratedDate = p.dueDate;
-  rule.occurrenceCount = (rule.occurrenceCount || 0) + 1;
-  applyEndChecks(rule);
+  if (!recPendingStillDue(rule, p, pendingConfirmations)) return dropPending(p);
+  recAdvanceRule(rule, p.dueDate);
   if (!commitOrShow()) return false;
-  pendingConfirmations.splice(idx, 1);
+  removePending(p);
   renderConfirmBanner();
   return true;
 }
 
-function editPending(idx) {
-  const p = pendingConfirmations[idx];
+function editPending(p) {
   if (!p) return;
-  const rule = (store.settings.recurring || []).find((r) => r.id === p.ruleId);
+  loadStore();
+  const rule = store.settings.recurring.find((r) => r.id === p.ruleId);
   if (!rule) return;
   const draft = buildRecordFromRule(rule, p.dueDate);
   // The draft was never inserted, so its id is a phantom — opening with it
@@ -7478,12 +7631,16 @@ function editPending(idx) {
   // Reuse openModal to edit the pre-filled draft, then on save treat as confirm.
   window.__pendingOnSaved = async (savedRecord) => {
     loadStore();
-    const r2 = store.settings.recurring.find((r) => r.id === p.ruleId);
-    if (r2) {
-      r2.lastGeneratedDate = p.dueDate;
-      r2.occurrenceCount = (r2.occurrenceCount || 0) + 1;
-      applyEndChecks(r2);
+    // Taken meanwhile — the entry (same rule, same date) has left the queue:
+    // a banner Confirm or Skip of the same occurrence, or a re-run that no
+    // longer finds it due. The rule was already advanced for it, so it is
+    // left alone, and the record stays exactly as the user saved it.
+    if (!pendingConfirmations.some((x) => x.ruleId === p.ruleId && x.dueDate === p.dueDate)) {
+      renderConfirmBanner();
+      return;
     }
+    const r2 = store.settings.recurring.find((r) => r.id === p.ruleId);
+    if (r2) recAdvanceRule(r2, p.dueDate);
     // Stamp ruleId on the saved record so the badge renders.
     if (savedRecord) {
       const recIdx = store.records.findIndex((r) => r.id === savedRecord.id);
@@ -7494,11 +7651,7 @@ function editPending(idx) {
       }
     }
     commitStore(); // storage full throws to the record submit
-    // Remove this pending entry — find by ruleId+dueDate (idx may have drifted).
-    const removeAt = pendingConfirmations.findIndex(
-      (x) => x.ruleId === p.ruleId && x.dueDate === p.dueDate
-    );
-    if (removeAt >= 0) pendingConfirmations.splice(removeAt, 1);
+    removePending(p);
     renderConfirmBanner();
   };
   // openModal expects a record-shaped object to prefill.
@@ -7508,10 +7661,11 @@ function editPending(idx) {
 }
 
 async function confirmAllPending() {
-  while (pendingConfirmations.length) if (!(await confirmPending(0))) break;
+  while (pendingConfirmations.length)
+    if (!(await confirmPending(pendingConfirmations[0]))) break;
 }
 function skipAllPending() {
-  while (pendingConfirmations.length) if (!skipPending(0)) break;
+  while (pendingConfirmations.length) if (!skipPending(pendingConfirmations[0])) break;
 }
 
 /* ---- "Make this recurring" sub-form in Add Record modal (Task 12) ---- */
@@ -8197,6 +8351,9 @@ async function saveDebtFromModal() {
     type: debtDraftType, personId, amount, currency, date, notes,
   };
   try { await attachConversion(entered); } catch (_e) { entered.rateUnavailable = true; }
+  // The rate fetch can take seconds and any other save reloads the global
+  // store meanwhile: plan against, and insert into, a freshly read store.
+  loadStore();
 
   // Compute balanceBefore for this person at "now" (the entered record will sit at the end
   // chronologically since createdAt = now). balanceBefore needs an id to stop at; we pass

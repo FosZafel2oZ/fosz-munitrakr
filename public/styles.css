@@ -1572,8 +1572,10 @@ body.theme-yoimiya .chart-pct{color:var(--accent-2)}
   border: 1px solid rgba(255,255,255,0.12); background: transparent; color: var(--text);
 }
 .cb-bulk .cb-confirm { background: var(--accent, #7c5cff); color: white; border-color: transparent; }
-/* A Confirm / Confirm all that is running (runSave): disabled, "Saving…". */
-.confirm-banner button.cb-confirm:disabled { opacity: .55; cursor: default; }
+/* While a Confirm / Confirm all runs (runSave: the tapped one reads
+   "Saving…") or the record editor's save runs, every banner button is
+   disabled (syncBannerBusy) and drawn faded. */
+.confirm-banner button:disabled { opacity: .55; cursor: default; }
 
 /* ---- Record card rule badge ---- */
 .rec-rule-badge {

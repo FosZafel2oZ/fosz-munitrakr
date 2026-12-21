@@ -572,6 +572,134 @@ test("attachConversion: missing date falls back to 'today' from injected clock",
 
 
 /* ============================================================ */
+/* FX timeout (withTimeout + makeRateService timeoutMs)          */
+/* ============================================================ */
+
+// A fetch that never answers on its own: it settles only when its signal
+// aborts (rejecting like a real aborted fetch). `seen` records each call.
+function hangingFetch(seen) {
+  return (url, opts) => {
+    const signal = opts && opts.signal;
+    seen.push({ url, signal });
+    return new Promise((_, reject) => {
+      if (signal) signal.addEventListener("abort", () => {
+        const e = new Error("aborted"); e.name = "AbortError"; reject(e);
+      });
+    });
+  };
+}
+
+test("FX_TIMEOUT_MS is 8 seconds", () => {
+  assert.equal(H.FX_TIMEOUT_MS, 8000);
+});
+
+test("FX timeout: a stalled Frankfurter request -> getRate null, attachConversion marks rateUnavailable", async () => {
+  const seen = [];
+  const svc = H.makeRateService({
+    fetch: hangingFetch(seen), storage: mockStorage(), isEcb,
+    now: fixedNow("2026-05-21"), timeoutMs: 20,
+  });
+  const t0 = Date.now();
+  assert.equal(await svc.getRate("THB", "USD", "2026-05-21"), null);
+  const r = { amount: 100, currency: "THB", date: "2026-05-21" };
+  await svc.attachConversion(r, null, "USD");
+  assert.equal(r.rateUnavailable, true);
+  assert.equal(r.convertedAmount, undefined);
+  assert.ok(Date.now() - t0 < 2000, "should give up quickly");
+  assert.ok(seen[0].signal, "fetch receives a signal");
+  // AbortSignal.timeout runs its own timer: give it a moment to fire.
+  await new Promise((res) => setTimeout(res, 40));
+  assert.equal(seen[0].signal.aborted, true, "the stalled request is aborted");
+  assert.deepEqual(svc._getCache(), {}, "a timeout caches nothing");
+});
+
+test("FX timeout: currency-api primary stalls -> the mirror is tried and its rate used", async () => {
+  const seen = [];
+  const hang = hangingFetch(seen);
+  const svc = H.makeRateService({
+    fetch: (url, opts) => url.includes("jsdelivr")
+      ? hang(url, opts)
+      : Promise.resolve({ ok: true, json: async () => ({ lak: { thb: 0.0015 } }) }),
+    storage: mockStorage(), isEcb, now: fixedNow("2026-05-21"), timeoutMs: 20,
+  });
+  assert.equal(await svc.getRate("LAK", "THB", "2026-05-21"), 0.0015);
+  assert.equal(seen.length, 1);
+});
+
+test("FX timeout: a stalled answer body (json never resolves) also times out", async () => {
+  const svc = H.makeRateService({
+    fetch: async () => ({ ok: true, json: () => new Promise(() => {}) }),
+    storage: mockStorage(), isEcb, now: fixedNow("2026-05-21"), timeoutMs: 20,
+  });
+  assert.equal(await svc.getRate("THB", "USD", "2026-05-21"), null);
+});
+
+test("FX timeout: older Safari (no AbortSignal.timeout) uses an AbortController + setTimeout", async () => {
+  const seen = [];
+  const svc = H.makeRateService({
+    fetch: hangingFetch(seen), storage: mockStorage(), isEcb,
+    now: fixedNow("2026-05-21"), timeoutMs: 20,
+    AbortSignal: {}, // the old Safari shape: no .timeout
+  });
+  assert.equal(await svc.getRate("THB", "USD", "2026-05-21"), null);
+  assert.ok(seen[0].signal, "a controller's signal is passed");
+  assert.equal(seen[0].signal.aborted, true, "the timer aborted the controller");
+});
+
+test("FX timeout: no AbortController at all -> the timer alone bounds the wait", async () => {
+  const seen = [];
+  const svc = H.makeRateService({
+    fetch: hangingFetch(seen), storage: mockStorage(), isEcb,
+    now: fixedNow("2026-05-21"), timeoutMs: 20,
+    AbortSignal: null, AbortController: null,
+  });
+  assert.equal(await svc.getRate("THB", "USD", "2026-05-21"), null);
+  assert.equal(seen[0].signal, undefined);
+});
+
+test("withTimeout: settles with work's value and clears its timer", async () => {
+  const cleared = [];
+  const env = {
+    setTimeout: (fn, ms) => { assert.equal(ms, 50); return "t1"; },
+    clearTimeout: (t) => cleared.push(t),
+    AbortSignal: null, AbortController: null,
+  };
+  assert.equal(await H.withTimeout(async () => 42, 50, env), 42);
+  assert.deepEqual(cleared, ["t1"]);
+});
+
+test("withTimeout: passes work's rejection on unchanged", async () => {
+  const env = { setTimeout: () => 0, clearTimeout: () => {}, AbortSignal: null, AbortController: null };
+  await assert.rejects(H.withTimeout(async () => { throw new Error("net down"); }, 50, env), /net down/);
+});
+
+test("withTimeout: fires -> TimeoutError, even when work ignores the signal", async () => {
+  let fire;
+  const env = {
+    setTimeout: (fn) => { fire = fn; return 1; }, clearTimeout: () => {},
+    AbortSignal: null, AbortController: null,
+  };
+  const p = H.withTimeout(() => new Promise(() => {}), 8000, env);
+  fire();
+  await assert.rejects(p, (e) => e.name === "TimeoutError");
+});
+
+test("withTimeout: prefers AbortSignal.timeout(ms) when the browser has it", async () => {
+  const asked = [];
+  const sig = { aborted: false };
+  const env = {
+    setTimeout: () => 0, clearTimeout: () => {},
+    AbortSignal: { timeout: (ms) => { asked.push(ms); return sig; } },
+    AbortController: function () { throw new Error("should not be used"); },
+  };
+  let got;
+  await H.withTimeout(async (s) => { got = s; }, 8000, env);
+  assert.deepEqual(asked, [8000]);
+  assert.equal(got, sig);
+});
+
+
+/* ============================================================ */
 /* amountInDefault                                               */
 /* ============================================================ */
 

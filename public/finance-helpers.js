@@ -717,13 +717,53 @@
     "#5cd0ff", "#2f93ff", "#3b7dd8", "#2b2f45", "#5a6072", "#8b93a7",
   ];
 
+  /* ---------- withTimeout ----------
+     withTimeout(work, ms, env): runs work(signal) and settles with its result,
+     or rejects with an Error named "TimeoutError" once `ms` have passed —
+     even when work ignores the signal, so a stalled request can never keep a
+     caller waiting longer than `ms`. The signal aborts the request at the
+     same time: AbortSignal.timeout(ms) where the browser has it, otherwise
+     (older Safari) an AbortController aborted by the same timer; with
+     neither, work gets no signal and only the timer bounds the wait.
+     env: { setTimeout, clearTimeout, AbortSignal, AbortController } —
+     injectable for tests; makeRateService passes the browser's.
+  */
+  function withTimeout(work, ms, env) {
+    const AS = env.AbortSignal;
+    const AC = env.AbortController;
+    let controller = null;
+    let signal;
+    if (AS && typeof AS.timeout === "function") signal = AS.timeout(ms);
+    else if (typeof AC === "function") { controller = new AC(); signal = controller.signal; }
+    return new Promise((resolve, reject) => {
+      const timer = env.setTimeout(() => {
+        if (controller) controller.abort();
+        const err = new Error("Timed out after " + ms + " ms");
+        err.name = "TimeoutError";
+        reject(err);
+      }, ms);
+      // A settle after the timeout is a no-op (the promise already rejected).
+      Promise.resolve().then(() => work(signal)).then(
+        (v) => { env.clearTimeout(timer); resolve(v); },
+        (e) => { env.clearTimeout(timer); reject(e); }
+      );
+    });
+  }
+
+  // Every FX request (each Frankfurter / currency-api URL, answer included)
+  // gives up after this long; a timeout is treated as a network failure.
+  const FX_TIMEOUT_MS = 8000;
+
   /* ---------- Rate service factory ----------
      deps:
-       fetch        — fetch implementation
+       fetch        — fetch implementation; called as fetch(url, { signal })
        storage      — localStorage-like { getItem, setItem } (optional)
        now          — () => Date  (defaults to () => new Date())
        isEcb        — (currency) => boolean (both-ECB pairs use Frankfurter; others use currency-api)
        rateKey      — storage key (default "fin_rates")
+       timeoutMs    — per-request timeout (default FX_TIMEOUT_MS, 8 s)
+       setTimeout, clearTimeout, AbortSignal, AbortController — default to
+                      the globals; injectable for tests (null = "missing")
   */
   function makeRateService(deps) {
     const {
@@ -733,7 +773,24 @@
       isEcb,          // (currency) => boolean — pairs with BOTH codes in the
                       // ECB set use Frankfurter; everything else currency-api
       rateKey = "fin_rates",
+      timeoutMs = FX_TIMEOUT_MS,
     } = deps || {};
+    const pick = (name, fallback) => (deps && name in deps ? deps[name] : fallback);
+    const timerEnv = {
+      setTimeout: pick("setTimeout", (fn, ms) => setTimeout(fn, ms)),
+      clearTimeout: pick("clearTimeout", (t) => clearTimeout(t)),
+      AbortSignal: pick("AbortSignal", typeof AbortSignal !== "undefined" ? AbortSignal : null),
+      AbortController: pick("AbortController", typeof AbortController !== "undefined" ? AbortController : null),
+    };
+    // One FX request: the response's JSON (null for a non-OK answer). Throws
+    // on a network failure or after timeoutMs — callers catch both alike.
+    function fetchJson(url) {
+      return withTimeout(async (signal) => {
+        const res = await fetchFn(url, signal ? { signal } : undefined);
+        if (!res || !res.ok) return null;
+        return res.json();
+      }, timeoutMs, timerEnv);
+    }
 
     let rateCache = {};
     if (storage) {
@@ -746,11 +803,9 @@
 
     async function fetchFrankfurter(from, to, d) {
       try {
-        const res = await fetchFn(
+        const j = await fetchJson(
           `https://api.frankfurter.dev/v1/${d}?from=${from}&to=${to}`
         );
-        if (!res || !res.ok) return null;
-        const j = await res.json();
         const rate = Number(j && j.rates && j.rates[to]);
         return rate && isFinite(rate) ? rate : null;
       } catch { return null; }
@@ -769,9 +824,8 @@
       ];
       for (const url of urls) {
         try {
-          const res = await fetchFn(url);
-          if (!res || !res.ok) continue;
-          const j = await res.json();
+          const j = await fetchJson(url); // a timeout tries the mirror next
+          if (!j) continue;
           const rate = Number(j && j[f] && j[f][t]);
           if (rate && isFinite(rate)) return rate;
         } catch {}
@@ -1046,7 +1100,7 @@
   }
 
   return {
-    reconcileRenames, makeRateService, currencyChoices,
+    reconcileRenames, makeRateService, withTimeout, FX_TIMEOUT_MS, currencyChoices,
     iconHref, homeIconHref, effectiveIconChoice, headerIconHref,
     iconChoiceFromPicture, migrateIconChoices,
     amountInDefault, countNotCounted, applyMarkup, clearConversionFields,
