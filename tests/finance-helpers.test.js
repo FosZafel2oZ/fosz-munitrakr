@@ -3080,7 +3080,7 @@ test("isTextEntry: fields that bring up the phone keyboard or a picker", () => {
   assert.equal(H.isTextEntry("DIV", ""), false);
 });
 
-test("index.html: every sheet is a labelled, focusable dialog with one Escape control", () => {
+test("index.html: every sheet is a labelled, focusable dialog with one Escape control (none on the drive check)", () => {
   const fs = require("fs");
   const path = require("path");
   const html = fs.readFileSync(path.join(__dirname, "../public/index.html"), "utf8");
@@ -3098,7 +3098,10 @@ test("index.html: every sheet is a labelled, focusable dialog with one Escape co
     assert.ok(lab, "aria-labelledby");
     assert.match(body, new RegExp('<h3 id="' + lab[1] + '"'), lab[1] + " is the sheet's title");
     const closers = body.match(/<button[^>]*data-sheet-close[^>]*>/g) || [];
-    assert.equal(closers.length, 1, "one data-sheet-close in " + lab[1]);
+    // The Drive connect check is a forced choice whose Cancel disconnects
+    // Drive: Escape must do nothing there, so it has no Escape control.
+    const want = lab[1] === "driveCheckTitle" ? 0 : 1;
+    assert.equal(closers.length, want, want + " data-sheet-close in " + lab[1]);
   });
   // Icon-only ✕ buttons all have an accessible name.
   (html.match(/<button[^>]*>✕<\/button>/g) || []).forEach((b) =>

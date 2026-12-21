@@ -3979,9 +3979,10 @@ function syncModalLock() {
    - Tab / Shift+Tab cycle through the topmost open sheet's enabled, visible
      controls only (focusTrapStep); focus that lands outside it is pulled
      back (except into the #appToast banner, which is never a trap).
-   - Escape clicks the topmost sheet's `[data-sheet-close]` control (its ✕,
-     or the drive check's Cancel), so it runs exactly that control's handler
-     with its guards; a disabled one (busy) ignores it.
+   - Escape clicks the topmost sheet's `[data-sheet-close]` control (its ✕),
+     so it runs exactly that control's handler with its guards; a disabled one
+     (busy) ignores it. The drive check (#driveCheckModal, a forced choice
+     whose Cancel disconnects Drive) has none, so Escape does nothing there.
    Stacked sheets (colour sheet over the record editor, floodgate over the
    rule editor …): "topmost" = topSheetIndex — highest z-index, then the
    later in the page. The pure parts live in finance-helpers.js. */

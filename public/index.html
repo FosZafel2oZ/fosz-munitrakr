@@ -1024,8 +1024,9 @@
 
 <!-- Google Drive connect check (openDriveCheck): Drive already has backups →
      Restore from Drive / Upload from this phone / Cancel. No ✕ and no backdrop
-     close: one of the three must be chosen (spec §5.5); Escape is Cancel
-     (data-sheet-close, see the sheet a11y section in app.js). -->
+     close: one of the three must be chosen (spec §5.5). Escape does nothing
+     here either (no data-sheet-close: Cancel disconnects Drive, a stray key
+     must not); Tab stays inside as in every sheet (app.js sheet a11y). -->
 <div id="driveCheckModal" class="modal-overlay hidden">
   <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="driveCheckTitle" tabindex="-1">
     <div class="modal-head">
@@ -1039,7 +1040,7 @@
         Restore from Drive
       </button>
       <button type="button" class="btn-secondary" id="driveCheckUpload">Upload from this phone</button>
-      <button type="button" class="btn-secondary" id="driveCheckCancel" data-sheet-close>Cancel</button>
+      <button type="button" class="btn-secondary" id="driveCheckCancel">Cancel</button>
     </div>
   </div>
 </div>
